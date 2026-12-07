@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using LuminaTray.App.Views;
+using LuminaTray.App.Views.Settings;
 using LuminaTray.Core.Models;
 using LuminaTray.Core.Services;
 using Microsoft.UI.Dispatching;
@@ -17,15 +18,14 @@ namespace LuminaTray.App.Services;
 /// </summary>
 internal sealed class AppHost
 {
-    private const int HotkeyUpId = 1;
-    private const int HotkeyDownId = 2;
+    private const int MaxHotkeys = 30;
 
     private readonly DispatcherQueue _dispatcher;
     private readonly SettingsStore _settings = new();
     private readonly MonitorService _monitors;
     private readonly ShellHost _shell = new();
-    private readonly string _lightIcon;
-    private readonly string _darkIcon;
+    private readonly ScheduleService _schedule;
+    private readonly Dictionary<string, int> _cycleIndex = new();
 
     private BrightnessPanel? _panel;
     private SettingsWindow? _settingsWindow;
@@ -35,6 +35,7 @@ internal sealed class AppHost
     private EventWaitHandle? _showPanelEvent;
     private EventWaitHandle? _showSettingsEvent;
     private bool _openSettingsOnStart;
+    private string? _startPage;
     private int _refreshGate;
     private bool _exiting;
 
@@ -44,15 +45,11 @@ internal sealed class AppHost
         _settings.Load();
         Strings.SetLanguage(_settings.Current.Language);
 
-        _monitors = new MonitorService(new CapabilityStore())
-        {
-            SyncBrightness = _settings.Current.SyncBrightness,
-        };
+        _monitors = new MonitorService(new CapabilityStore());
+        _schedule = new ScheduleService(_monitors, _settings);
         _monitors.WriteFailed += (_, message) => Log.Write($"写入失败: {message}");
 
-        var assets = Path.Combine(AppContext.BaseDirectory, "Assets");
-        _lightIcon = Path.Combine(assets, "tray-light.ico");
-        _darkIcon = Path.Combine(assets, "tray-dark.ico");
+        SyncRuntimeSettings();
     }
 
     public void Start(string[] commandLine)
@@ -60,6 +57,9 @@ internal sealed class AppHost
         var wantSettings = commandLine.Any(argument =>
             argument.Equals("--settings", StringComparison.OrdinalIgnoreCase));
         _openSettingsOnStart = wantSettings;
+        _startPage = commandLine
+            .FirstOrDefault(argument => argument.StartsWith("--page=", StringComparison.OrdinalIgnoreCase))
+            ?.Substring("--page=".Length);
 
         if (!AcquireSingleInstance(wantSettings))
         {
@@ -75,11 +75,15 @@ internal sealed class AppHost
         }
 
         var started = Stopwatch.StartNew();
-        _shell.Start(_lightIcon, _darkIcon);
+        var icons = IconPaths();
+        _shell.Start(icons.Light, icons.Dark);
         _shell.TrayLeftClick += () => _dispatcher.TryEnqueue(TogglePanel);
         _shell.TrayRightClick += (x, y) => _dispatcher.TryEnqueue(() => ShowTrayMenu(x, y));
+        _shell.TrayScrolled += delta => _dispatcher.TryEnqueue(() => OnTrayScrolled(delta));
         _shell.HotkeyPressed += OnHotkey;
         _shell.DisplayChanged += OnDisplayChanged;
+        _shell.SessionLockChanged += locked => _dispatcher.TryEnqueue(() => ApplyLockState(locked));
+        _shell.SystemThemeChanged += () => Log.Write("系统主题变化");
 
         ApplyHotkeys();
         UpdateTooltip();
@@ -92,15 +96,40 @@ internal sealed class AppHost
         Log.Flush();
     }
 
+    // ------------------------------------------------------------ 设置同步
+
+    /// <summary>把设置推进到各个服务（不落盘）。</summary>
+    private void SyncRuntimeSettings()
+    {
+        var current = _settings.Current;
+        _monitors.Options = current.Monitors;
+        _monitors.EnableDdc = current.EnableDdc;
+        _monitors.EnableWmi = current.EnableWmi;
+        _monitors.EnableExtended = current.EnableExtendedFeatures;
+        _monitors.HideInactiveInternal = current.HideInactiveInternal;
+        _monitors.SyncBrightness = current.SyncBrightness && !current.BreakLinkedLevels;
+        _monitors.Writer.DebounceMs = Math.Clamp(current.WriteCoalesceMs, 10, 2000);
+
+        foreach (var monitor in _monitors.GetAllSnapshots())
+        {
+            if (current.Monitors.ContainsKey(monitor.Id)) continue;
+            current.Monitors[monitor.Id] = new MonitorOptions();
+        }
+    }
+
     // ------------------------------------------------------------ 初始化 / 事件
 
     private void InitialRefresh()
     {
         var started = Stopwatch.StartNew();
         _monitors.Refresh(probeExtended: false);
+        SyncRuntimeSettings();
         Log.Write($"首次枚举 + 读取亮度 {started.ElapsedMilliseconds}ms");
 
         if (_settings.Current.RestoreBrightnessOnStartup) RestoreBrightness();
+
+        _schedule.Start();
+        _schedule.ApplyAtStartup();
 
         _dispatcher.TryEnqueue(UpdateTooltip);
     }
@@ -154,6 +183,8 @@ internal sealed class AppHost
             {
                 Log.Write("检测到显示拓扑变化，重新枚举");
                 _monitors.Refresh(probeExtended: false);
+                SyncRuntimeSettings();
+                if (_settings.Current.AutoApplyOnDisplayChange) RestoreBrightness();
                 _dispatcher.TryEnqueue(UpdateTooltip);
             }
             finally
@@ -163,24 +194,135 @@ internal sealed class AppHost
         });
     }
 
-    private void OnMonitorsChanged()
+    private void ApplyLockState(bool locked)
     {
-        _dispatcher.TryEnqueue(UpdateTooltip);
+        var suspended = locked && _settings.Current.DisableOnLockScreen;
+        _monitors.Suspended = suspended;
+        _schedule.IsPaused = suspended;
+        Log.Write(locked ? "会话已锁定，暂停显示器访问" : "会话已解锁，恢复显示器访问");
+        if (!locked) _schedule.Reapply();
     }
+
+    // ------------------------------------------------------------ 快捷键
 
     private void OnHotkey(int id)
     {
-        var step = Math.Max(1, _settings.Current.BrightnessStep);
-        switch (id)
+        var entries = _settings.Current.Hotkeys;
+        var index = id - 1;
+        if (index < 0 || index >= entries.Count) return;
+
+        var entry = entries[index];
+        switch (entry.Command)
         {
-            case HotkeyUpId:
-                _monitors.AdjustBrightness(step);
+            case HotkeyCommands.BrightnessUp:
+                _monitors.AdjustBrightness(Math.Max(1, entry.Value));
                 break;
-            case HotkeyDownId:
-                _monitors.AdjustBrightness(-step);
+            case HotkeyCommands.BrightnessDown:
+                _monitors.AdjustBrightness(-Math.Max(1, entry.Value));
+                break;
+            case HotkeyCommands.BrightnessSet:
+                _monitors.SetBrightnessPercent(null, entry.Value);
+                break;
+            case HotkeyCommands.BrightnessCycle:
+                CycleBrightness(entry);
+                break;
+            case HotkeyCommands.TogglePanel:
+                _dispatcher.TryEnqueue(TogglePanel);
+                break;
+            case HotkeyCommands.OpenSettings:
+                _dispatcher.TryEnqueue(OpenSettings);
+                break;
+            case HotkeyCommands.DisplayOff:
+                TurnOffDisplays();
                 break;
         }
+
         _dispatcher.TryEnqueue(UpdateTooltip);
+    }
+
+    private void CycleBrightness(HotkeyEntry entry)
+    {
+        var values = (entry.Values ?? string.Empty)
+            .Split(',', StringSplitOptions.RemoveEmptyEntries)
+            .Select(text => int.TryParse(text.Trim(), out var value) ? Math.Clamp(value, 0, 100) : -1)
+            .Where(value => value >= 0)
+            .ToList();
+        if (values.Count == 0) return;
+
+        var index = _cycleIndex.TryGetValue(entry.Id, out var current) ? current : -1;
+        index = (index + 1) % values.Count;
+        _cycleIndex[entry.Id] = index;
+        _monitors.SetBrightnessPercent(null, values[index]);
+    }
+
+    private void OnTrayScrolled(int delta)
+    {
+        var current = _settings.Current;
+        if (!current.ScrollAdjust || delta == 0) return;
+
+        var step = Math.Max(1, current.ScrollAmount);
+        var direction = delta > 0 ? 1 : -1;
+        if (current.InvertScroll) direction = -direction;
+
+        var snapshots = _monitors.GetSnapshots().Where(item => item.SupportsBrightness).ToList();
+        if (snapshots.Count == 0) return;
+
+        var average = snapshots.Average(item =>
+            (item.Brightness - item.BrightnessMin) * 100.0 / Math.Max(1, item.BrightnessMax - item.BrightnessMin));
+        var target = (int)Math.Round(Math.Clamp(average + step * direction, 0, 100));
+        _monitors.SetBrightnessPercent(null, target);
+        UpdateTooltip();
+    }
+
+    private void TurnOffDisplays()
+    {
+        var current = _settings.Current;
+        switch (current.SleepAction)
+        {
+            case "none":
+                return;
+            case "ddcci":
+                HardwarePowerOff(current.PowerOffValue);
+                break;
+            case "ps_ddcci":
+                HardwarePowerOff(current.PowerOffValue);
+                DisplayPower.SoftwareOff();
+                break;
+            default:
+                DisplayPower.SoftwareOff();
+                break;
+        }
+    }
+
+    private void HardwarePowerOff(int value)
+    {
+        var snapshots = _monitors.GetSnapshots().Where(item => item.SupportsBrightness).ToList();
+        foreach (var monitor in snapshots)
+        {
+            if (value == 6)
+            {
+                _monitors.TrySetPowerMode(monitor.Id, 4);
+                Thread.Sleep(120);
+                _monitors.TrySetPowerMode(monitor.Id, 5);
+            }
+            else
+            {
+                _monitors.TrySetPowerMode(monitor.Id, (uint)Math.Clamp(value, 4, 5));
+            }
+        }
+        Log.Write($"已发送 DDC 电源关闭信号（{snapshots.Count} 台）");
+    }
+
+    private IReadOnlyList<int> ApplyHotkeys()
+    {
+        var entries = _settings.Current.Hotkeys;
+        var bindings = new List<(int, uint, uint)>(entries.Count);
+        for (var i = 0; i < entries.Count && i < MaxHotkeys; i++)
+        {
+            var binding = entries[i].Binding;
+            if (binding.IsValid) bindings.Add((i + 1, binding.Modifiers, binding.Key));
+        }
+        return _shell.ApplyHotkeys(bindings);
     }
 
     private void UpdateTooltip()
@@ -240,6 +382,7 @@ internal sealed class AppHost
             _trayMenu.OpenPanel += ShowPanel;
             _trayMenu.OpenSettings += OpenSettings;
             _trayMenu.Rescan += RescanMonitors;
+            _trayMenu.DisplayOff += TurnOffDisplays;
             _trayMenu.ExitRequested += ExitApplication;
         }
         _trayMenu.ShowAt(x, y);
@@ -252,9 +395,39 @@ internal sealed class AppHost
             _settingsWindow.Activate();
             return;
         }
-        _settingsWindow = new SettingsWindow(_settings, TryBindHotkey, OnAppearanceChanged);
-        _settingsWindow.Closed += (_, _) => _settingsWindow = null;
-        _settingsWindow.Activate();
+
+        var context = new SettingsContext
+        {
+            Store = _settings,
+            Monitors = _monitors,
+            Palette = Palette.For(WindowFx.IsDarkTheme(_settings.Current.Theme)),
+            AppearanceChanged = OnAppearanceChanged,
+            RescanMonitors = RescanMonitors,
+            HotkeysChanged = OnHotkeysChanged,
+            ScheduleChanged = () => _schedule.Reapply(),
+            ResetSettings = OnResetSettings,
+            RefreshPage = () => _settingsWindow?.RefreshCurrentPage(),
+            CaptureHotkey = capture => _settingsWindow?.BeginCapture(capture),
+            StartPage = _startPage,
+        };
+
+        try
+        {
+            _settingsWindow = new SettingsWindow(context);
+            _settingsWindow.Closed += (_, _) => _settingsWindow = null;
+            _settingsWindow.Activate();
+            NativeShell.SetForegroundWindow(WindowFx.HandleOf(_settingsWindow));
+            Log.Write("设置窗口已打开");
+        }
+        catch (Exception ex)
+        {
+            _settingsWindow = null;
+            Log.Write($"打开设置窗口失败: {ex}");
+        }
+        finally
+        {
+            Log.Flush();
+        }
     }
 
     private void RescanMonitors()
@@ -262,16 +435,37 @@ internal sealed class AppHost
         _ = Task.Run(() =>
         {
             _monitors.Refresh(probeExtended: true);
+            SyncRuntimeSettings();
             _dispatcher.TryEnqueue(UpdateTooltip);
         });
     }
 
-    /// <summary>主题/语言变化：销毁并重建弹窗，让新样式立即生效。</summary>
+    private void OnHotkeysChanged()
+    {
+        SyncRuntimeSettings();
+        var failed = ApplyHotkeys();
+        if (failed.Count > 0) Log.Write($"有 {failed.Count} 个快捷键注册失败（可能被占用）");
+    }
+
+    private void OnResetSettings()
+    {
+        _settings.Reset();
+        Strings.SetLanguage(_settings.Current.Language);
+        SyncRuntimeSettings();
+        ApplyHotkeys();
+        StartupRegistrar.SetEnabled(_settings.Current.StartWithWindows);
+        Log.Write("设置已重置为默认值");
+    }
+
+    /// <summary>主题/语言/模糊/图标变化：重建弹窗与设置窗口，让新样式立即生效。</summary>
     private void OnAppearanceChanged()
     {
         _dispatcher.TryEnqueue(() =>
         {
-            _monitors.SyncBrightness = _settings.Current.SyncBrightness;
+            SyncRuntimeSettings();
+
+            var icons = IconPaths();
+            _shell.SwitchIcons(icons.Light, icons.Dark);
 
             if (_panel is not null)
             {
@@ -282,44 +476,21 @@ internal sealed class AppHost
             _trayMenu?.Close();
             _trayMenu = null;
 
-            var previous = _settingsWindow;
-            _settingsWindow = null;
-            previous?.Close();
-            OpenSettings();
+            // 在原窗口上换材质/主题。重建窗口会触发 WinUI「最后一个窗口关闭即退出」，
+            // 导致进程直接消失。
+            _settingsWindow?.ApplyAppearance();
         });
     }
 
-    // ------------------------------------------------------------ 快捷键
-
-    private IReadOnlyList<int> ApplyHotkeys()
+    private (string Light, string Dark) IconPaths()
     {
-        var current = _settings.Current;
-        var bindings = new List<(int, uint, uint)>(2);
-        if (current.BrightnessUp.IsValid) bindings.Add((HotkeyUpId, current.BrightnessUp.Modifiers, current.BrightnessUp.Key));
-        if (current.BrightnessDown.IsValid) bindings.Add((HotkeyDownId, current.BrightnessDown.Modifiers, current.BrightnessDown.Key));
-        return _shell.ApplyHotkeys(bindings);
-    }
-
-    private bool TryBindHotkey(int slot, HotkeyBinding binding)
-    {
-        var previous = (slot == HotkeyUpId ? _settings.Current.BrightnessUp : _settings.Current.BrightnessDown).Clone();
-
-        _settings.Update(s =>
-        {
-            if (slot == HotkeyUpId) s.BrightnessUp = binding.Clone();
-            else s.BrightnessDown = binding.Clone();
-        });
-
-        var failed = ApplyHotkeys();
-        if (!failed.Contains(slot)) return true;
-
-        _settings.Update(s =>
-        {
-            if (slot == HotkeyUpId) s.BrightnessUp = previous;
-            else s.BrightnessDown = previous;
-        });
-        ApplyHotkeys();
-        return false;
+        var assets = Path.Combine(AppContext.BaseDirectory, "Assets");
+        var style = _settings.Current.TrayIcon;
+        var light = Path.Combine(assets, $"tray-{style}-light.ico");
+        var dark = Path.Combine(assets, $"tray-{style}-dark.ico");
+        if (!File.Exists(light)) light = Path.Combine(assets, "tray-light.ico");
+        if (!File.Exists(dark)) dark = Path.Combine(assets, "tray-dark.ico");
+        return (light, dark);
     }
 
     // ------------------------------------------------------------ 生命周期
@@ -373,6 +544,7 @@ internal sealed class AppHost
 
         PersistBrightness();
         _settings.SaveNow();
+        _schedule.Dispose();
         _shell.Dispose();
         _monitors.Dispose();
         Log.Write("退出应用");

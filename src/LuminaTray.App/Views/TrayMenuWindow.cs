@@ -1,4 +1,5 @@
 using LuminaTray.App.Services;
+using LuminaTray.App.Views.Settings;
 using LuminaTray.Core.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -26,6 +27,10 @@ internal sealed class TrayMenuWindow : Window
         _items = new StackPanel { Spacing = 1 };
         var stack = _items;
         stack.Children.Add(CreateItem(palette, UiKit.GlyphBrightness, Strings.T("open_panel"), () => OpenPanel?.Invoke()));
+        if (settings.Current.SleepAction != "none")
+        {
+            stack.Children.Add(CreateItem(palette, Glyphs.Power, Strings.T("h_action_display_off"), () => DisplayOff?.Invoke()));
+        }
         stack.Children.Add(CreateItem(palette, UiKit.GlyphRefresh, Strings.T("refresh"), () => Rescan?.Invoke()));
         stack.Children.Add(CreateItem(palette, UiKit.GlyphSettings, Strings.T("settings"), () => OpenSettings?.Invoke()));
         stack.Children.Add(new Border
@@ -48,7 +53,7 @@ internal sealed class TrayMenuWindow : Window
         WindowFx.ApplyTheme(_root, settings.Current.Theme);
         Content = _root;
 
-        SystemBackdrop = new DesktopAcrylicBackdrop();
+        if (WindowFx.HasBackdrop(settings.Current.BackgroundMode)) SystemBackdrop = new DesktopAcrylicBackdrop();
         WindowFx.MakePopup(this);
 
         Activated += (_, e) =>
@@ -59,6 +64,7 @@ internal sealed class TrayMenuWindow : Window
 
     public event Action? OpenPanel;
     public event Action? OpenSettings;
+    public event Action? DisplayOff;
     public event Action? Rescan;
     public event Action? ExitRequested;
 

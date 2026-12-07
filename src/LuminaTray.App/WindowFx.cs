@@ -2,6 +2,7 @@ using LuminaTray.App.Services;
 using LuminaTray.Core.Services;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
 using Windows.Graphics;
 using WinRT.Interop;
@@ -100,6 +101,30 @@ internal static class WindowFx
 
         window.AppWindow.Move(new PointInt32(x, y));
     }
+
+    /// <summary>
+    /// 按设置应用窗口背景材质。只有两种：mica = 云母（默认），acrylic = 亚克力。
+    /// </summary>
+    public static void ApplyBackdrop(Window window, string background)
+    {
+        try
+        {
+            window.SystemBackdrop = ResolveBackdrop(background) == "acrylic"
+                ? new DesktopAcrylicBackdrop()
+                : new MicaBackdrop();
+        }
+        catch (Exception ex)
+        {
+            Log.Write($"背景材质不可用: {ex.Message}");
+        }
+    }
+
+    /// <summary>解析成 mica / acrylic（默认云母）。</summary>
+    public static string ResolveBackdrop(string background)
+        => background == "acrylic" ? "acrylic" : "mica";
+
+    /// <summary>背景材质是否生效。只有明确关闭时才返回 false。</summary>
+    public static bool HasBackdrop(string background) => background != "none";
 
     public static void ApplyTheme(FrameworkElement root, string theme)
     {

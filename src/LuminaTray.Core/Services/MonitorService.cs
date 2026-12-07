@@ -39,6 +39,30 @@ public sealed class MonitorService : IDisposable
     /// <summary>联动：调整任意一台显示器的亮度时，其余显示器跟随同一绝对值。</summary>
     public bool SyncBrightness { get; set; }
 
+    /// <summary>是否启用 DDC/CI（dxva2）探测；关闭后只依赖 WMI。</summary>
+    public bool EnableDdc { get; set; } = true;
+
+    /// <summary>是否允许内置屏通过 WMI 回退。</summary>
+    public bool EnableWmi { get; set; } = true;
+
+    /// <summary>是否探测对比度/音量等扩展功能。</summary>
+    public bool EnableExtended { get; set; } = true;
+
+    /// <summary>合盖/禁用后隐藏不活动的内置屏（没有可用亮度通道的内置屏）。</summary>
+    public bool HideInactiveInternal { get; set; } = true;
+
+    /// <summary>暂停所有硬件访问（会话锁定时使用）。</summary>
+    public bool Suspended { get; set; }
+
+    /// <summary>暂停期间仍允许读取（用于用户主动刷新）。</summary>
+    public bool IncludeSuspendedRead { get; set; }
+
+    /// <summary>按显示器 Id 的用户覆盖项（隐藏、重命名、排序、功能开关、亮度区间）。</summary>
+    public Dictionary<string, MonitorOptions> Options { get; set; } = new();
+
+    public MonitorOptions OptionsFor(string monitorId) =>
+        Options.TryGetValue(monitorId, out var value) ? value : new MonitorOptions();
+
     public FeatureWriter Writer => _writer;
 
     public int MonitorCount
@@ -46,23 +70,63 @@ public sealed class MonitorService : IDisposable
         get { lock (_stateGate) return _entries.Count; }
     }
 
-    public IReadOnlyList<MonitorSnapshot> GetSnapshots()
+    /// <summary>面板使用的显示器列表：已应用隐藏、命名、排序与亮度区间覆盖。</summary>
+    public IReadOnlyList<MonitorSnapshot> GetSnapshots() => BuildSnapshots(includeHidden: false);
+
+    /// <summary>包含被隐藏显示器的完整列表（设置页需要展示全部）。</summary>
+    public IReadOnlyList<MonitorSnapshot> GetAllSnapshots() => BuildSnapshots(includeHidden: true);
+
+    private List<MonitorSnapshot> BuildSnapshots(bool includeHidden)
     {
         lock (_stateGate)
         {
             var list = new List<MonitorSnapshot>(_entries.Count);
             foreach (var e in _entries)
             {
+                var option = OptionsFor(e.Id);
+                if (!option.Visible && !includeHidden) continue;
+                if (HideInactiveInternal && e.IsInternal && !e.SupportsBrightness && !includeHidden) continue;
+
+                var min = option.BrightnessMin is { } customMin ? customMin : e.BrightnessMin;
+                var max = option.BrightnessMax is { } customMax ? customMax : e.BrightnessMax;
+                if (max <= min) { min = e.BrightnessMin; max = e.BrightnessMax; }
+
                 list.Add(new MonitorSnapshot(
-                    e.Id, e.DeviceName, e.FriendlyName, e.Number, e.IsPrimary, e.IsInternal, e.X, e.Y, e.Width, e.Height,
-                    e.Brightness, e.BrightnessMin, e.BrightnessMax, e.SupportsBrightness,
-                    e.Contrast, e.ContrastMin, e.ContrastMax, e.SupportsContrast,
-                    e.Volume, e.VolumeMin, e.VolumeMax, e.SupportsVolume,
+                    e.Id, e.DeviceName,
+                    string.IsNullOrWhiteSpace(option.Name) ? e.FriendlyName : option.Name!,
+                    e.Number, e.IsPrimary, e.IsInternal, e.X, e.Y, e.Width, e.Height,
+                    e.Brightness, min, max, e.SupportsBrightness && option.Brightness,
+                    e.Contrast, e.ContrastMin, e.ContrastMax, e.SupportsContrast && option.Contrast,
+                    e.Volume, e.VolumeMin, e.VolumeMax, e.SupportsVolume && option.Volume,
                     e.UsesWmi, e.ExtendedProbed, e.Error));
             }
-            return list;
+
+            return Sort(list);
         }
     }
+
+    /// <summary>排序：用户自定义顺序优先，其余按 Windows 编号。</summary>
+    private List<MonitorSnapshot> Sort(List<MonitorSnapshot> list)
+    {
+        var order = Options
+            .Where(pair => pair.Value.Order < 999)
+            .OrderBy(pair => pair.Value.Order)
+            .Select(pair => pair.Key)
+            .ToList();
+
+        list.Sort((a, b) =>
+        {
+            var indexA = order.FindIndex(id => string.Equals(id, a.Id, StringComparison.OrdinalIgnoreCase));
+            var indexB = order.FindIndex(id => string.Equals(id, b.Id, StringComparison.OrdinalIgnoreCase));
+            if (indexA < 0) indexA = int.MaxValue;
+            if (indexB < 0) indexB = int.MaxValue;
+            return indexA != indexB ? indexA.CompareTo(indexB) : a.Number.CompareTo(b.Number);
+        });
+        return list;
+    }
+
+    /// <summary>包含被隐藏显示器的完整列表（设置页需要展示全部）。</summary>
+
 
     public FeatureRange GetRange(string monitorId, FeatureKind kind)
     {
@@ -132,8 +196,50 @@ public sealed class MonitorService : IDisposable
         foreach (var entry in all) SetFeatureCore(entry, FeatureKind.Brightness, value);
     }
 
+    /// <summary>按百分比设置亮度（定时调整、闲置检测用）。null 表示所有显示器。</summary>
+    public void SetBrightnessPercent(string? monitorId, int percent)
+    {
+        List<Entry> targets;
+        lock (_stateGate)
+        {
+            targets = monitorId is null
+                ? new List<Entry>(_entries)
+                : _entries.Where(e => string.Equals(e.Id, monitorId, StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+
+        foreach (var entry in targets)
+        {
+            if (!entry.SupportsBrightness) continue;
+            var span = Math.Max(1, entry.BrightnessMax - entry.BrightnessMin);
+            var raw = entry.BrightnessMin + (int)Math.Round(span * Math.Clamp(percent, 0, 100) / 100.0);
+            SetFeatureCore(entry, FeatureKind.Brightness, raw);
+        }
+    }
+
+    /// <summary>通过 DDC/CI 电源模式（VCP 0xD6）关闭显示器电源。</summary>
+    public bool TrySetPowerMode(string monitorId, uint value)
+    {
+        lock (_ddcGate)
+        {
+            Entry? entry;
+            lock (_stateGate) entry = Find(monitorId);
+            if (entry is null) return false;
+            var monitor = EnsureHandleLocked(entry);
+            if (monitor is null) return false;
+            var ok = monitor.SetVcp(PhysicalMonitor.VcpPowerMode, value);
+            if (!ok) Log.Write($"{monitorId}: DDC 电源模式写入被拒绝");
+            return ok;
+        }
+    }
+
     private void SetFeatureCore(Entry entry, FeatureKind kind, int value)
     {
+        if (Suspended) return;
+        var option = OptionsFor(entry.Id);
+        if (kind == FeatureKind.Brightness && !option.Brightness) return;
+        if (kind == FeatureKind.Contrast && !option.Contrast) return;
+        if (kind == FeatureKind.Volume && !option.Volume) return;
+
         var (min, max, supported) = kind switch
         {
             FeatureKind.Brightness => (entry.BrightnessMin, entry.BrightnessMax, entry.SupportsBrightness),
@@ -235,6 +341,8 @@ public sealed class MonitorService : IDisposable
 
     private void ReadValuesCore(Entry entry, bool includeExtended)
     {
+        if (Suspended && !IncludeSuspendedRead) return;
+
         lock (_ddcGate)
         {
             var monitor = EnsureHandleLocked(entry);
@@ -262,7 +370,7 @@ public sealed class MonitorService : IDisposable
                     entry.Error ??= "DDC 亮度不可用";
                 }
 
-                if (includeExtended) ReadExtendedLocked(entry, monitor);
+                if (includeExtended && EnableExtended) ReadExtendedLocked(entry, monitor);
             }
             else
             {
@@ -273,7 +381,7 @@ public sealed class MonitorService : IDisposable
 
         // 内置屏优先走 WMI：内置屏通常不透传 DDC/CI
         var preferWmi = entry.IsInternal || (!entry.SupportsBrightness && !entry.EverWorked);
-        if (preferWmi && WmiBrightness.IsAvailable)
+        if (preferWmi && EnableWmi && WmiBrightness.IsAvailable)
         {
             if (WmiBrightness.TryRead(out var percent))
             {
@@ -366,6 +474,7 @@ public sealed class MonitorService : IDisposable
 
     private PhysicalMonitor? EnsureHandleLocked(Entry entry)
     {
+        if (!EnableDdc || OptionsFor(entry.Id).DdcDisabled) return null;
         if (_handles.TryGetValue(entry.Id, out var existing)) return existing;
         if (entry.HMonitor == IntPtr.Zero) return null;
 

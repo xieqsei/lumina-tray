@@ -9,6 +9,7 @@ internal sealed class PhysicalMonitor : IDisposable
     internal const byte VcpBrightness = 0x10;
     internal const byte VcpContrast = 0x12;
     internal const byte VcpVolume = 0x62;
+    internal const byte VcpPowerMode = 0xD6;
 
     private IntPtr _handle;
 

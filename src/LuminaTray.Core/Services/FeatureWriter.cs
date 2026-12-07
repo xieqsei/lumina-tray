@@ -19,7 +19,7 @@ public readonly record struct FeatureRequest(string MonitorId, FeatureKind Kind,
 public sealed class FeatureWriter : IDisposable
 {
     private readonly Action<FeatureRequest> _apply;
-    private readonly int _debounceMs;
+    private int _debounceMs;
     private readonly ConcurrentDictionary<(string MonitorId, FeatureKind Kind), int> _pending = new();
     private readonly Channel<byte> _signal;
     private readonly Thread _thread;
@@ -43,6 +43,13 @@ public sealed class FeatureWriter : IDisposable
             Priority = ThreadPriority.BelowNormal,
         };
         _thread.Start();
+    }
+
+    /// <summary>写入合并等待时间（毫秒）。越大越稳，越小越跟手。</summary>
+    public int DebounceMs
+    {
+        get => Volatile.Read(ref _debounceMs);
+        set => Volatile.Write(ref _debounceMs, Math.Clamp(value, 10, 2000));
     }
 
     public long RequestsReceived => Interlocked.Read(ref _received);

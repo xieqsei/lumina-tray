@@ -42,7 +42,8 @@ internal sealed class BrightnessPanel : Window
         _palette = Palette.For(WindowFx.IsDarkTheme(settings.Current.Theme));
 
         Title = "Lumina Tray";
-        SystemBackdrop = new DesktopAcrylicBackdrop();
+        // 浮层统一用亚克力（瞬时浮层的标准材质），但尊重「背景 = 无」
+        if (WindowFx.HasBackdrop(settings.Current.BackgroundMode)) SystemBackdrop = new DesktopAcrylicBackdrop();
 
         _subtitle = UiKit.Text(Strings.T("panel_subtitle"), 11, _palette.TextSecondary);
 
@@ -126,8 +127,8 @@ internal sealed class BrightnessPanel : Window
     private UIElement BuildFooter()
     {
         var steps = Strings.IsChinese
-            ? $"{HotkeyText.Format(_settings.Current.BrightnessDown)} / {HotkeyText.Format(_settings.Current.BrightnessUp)} 调节亮度"
-            : $"{HotkeyText.Format(_settings.Current.BrightnessDown)} / {HotkeyText.Format(_settings.Current.BrightnessUp)} to adjust";
+            ? $"{HotkeyText.Format(PrimaryBinding(HotkeyCommands.BrightnessDown))} / {HotkeyText.Format(PrimaryBinding(HotkeyCommands.BrightnessUp))} 调节亮度"
+            : $"{HotkeyText.Format(PrimaryBinding(HotkeyCommands.BrightnessDown))} / {HotkeyText.Format(PrimaryBinding(HotkeyCommands.BrightnessUp))} to adjust";
 
         var stack = new StackPanel { Spacing = 2 };
         stack.Children.Add(UiKit.Text(steps, 10, _palette.TextSecondary));
@@ -149,6 +150,12 @@ internal sealed class BrightnessPanel : Window
     }
 
     /// <summary>按当前内容重新计算窗口高度并贴回右下角。</summary>
+    private HotkeyBinding? PrimaryBinding(string command)
+    {
+        var entry = _settings.Current.Hotkeys.FirstOrDefault(item => item.Command == command);
+        return entry?.Binding;
+    }
+
     private void Refit()
     {
         try
@@ -292,7 +299,11 @@ internal sealed class BrightnessPanel : Window
         // 值在后台线程重新读取，读完后通过 MonitorsChanged 回填到滑块
         _ = Task.Run(() =>
         {
-            try { _monitors.RefreshValues(includeExtended: _settings.Current.ShowContrastAndVolume); }
+            try
+            {
+                if (_settings.Current.CheckCurrentValues)
+                    _monitors.RefreshValues(includeExtended: _settings.Current.EnableExtendedFeatures);
+            }
             catch (Exception ex) { Log.Write($"面板刷新失败: {ex}"); }
         });
     }

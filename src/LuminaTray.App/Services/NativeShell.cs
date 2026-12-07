@@ -13,6 +13,7 @@ internal static class NativeShell
     internal const int WmDisplayChange = 0x007E;
     internal const int WmPowerBroadcast = 0x0218;
     internal const uint WmLButtonUp = 0x0202;
+    internal const uint WmMouseWheel = 0x020A;
     internal const uint WmRButtonUp = 0x0205;
     internal const int WmApp = 0x8000;
     internal const int WmHotkey = 0x0312;
@@ -21,6 +22,13 @@ internal static class NativeShell
     internal const int WmAppCommands = WmApp + 2;
 
     internal const int PbtApmResumeAutomatic = 0x0012;
+    internal const int WmWtsSessionChange = 0x02B1;
+    internal const int WtsSessionLock = 0x7;
+    internal const int WtsSessionUnlock = 0x8;
+    internal const int NotifyForThisSession = 0;
+
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    internal static extern bool WTSRegisterSessionNotification(IntPtr hWnd, int flags);
 
     internal const uint NimAdd = 0;
     internal const uint NimModify = 1;

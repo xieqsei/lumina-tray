@@ -16,6 +16,16 @@ public partial class App : Application
             Log.Write($"未处理异常: {e.Exception}");
             Log.Flush();
         };
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            Log.Write($"AppDomain 异常: {e.ExceptionObject}");
+            Log.Flush();
+        };
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            Log.Write($"未观察的任务异常: {e.Exception}");
+            Log.Flush();
+        };
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)

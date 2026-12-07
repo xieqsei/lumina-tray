@@ -33,6 +33,10 @@ internal sealed class ShellHost : IDisposable
 
     public event Action? TrayLeftClick;
     public event Action<int, int>? TrayRightClick;
+    /// <summary>在托盘图标上滚动滚轮（正数向上）。</summary>
+    public event Action<int>? TrayScrolled;
+    /// <summary>会话锁定状态变化。</summary>
+    public event Action<bool>? SessionLockChanged;
     public event Action<int>? HotkeyPressed;
     public event Action? DisplayChanged;
     public event Action? SystemThemeChanged;
@@ -63,6 +67,27 @@ internal sealed class ShellHost : IDisposable
             _tooltip = text;
             ModifyIcon();
         });
+
+    /// <summary>切换托盘图标（相对当前已加载的图标重新指定文件）。</summary>
+    public void SwitchIcons(string lightIconPath, string darkIconPath)
+    {
+        Post(() =>
+        {
+            var light = LoadIcon(lightIconPath);
+            var dark = LoadIcon(darkIconPath);
+            if (light == IntPtr.Zero || dark == IntPtr.Zero) return;
+
+            var oldLight = _iconLight;
+            var oldDark = _iconDark;
+            _iconLight = light;
+            _iconDark = dark;
+            _iconCurrent = IsSystemLightTheme() ? _iconDark : _iconLight;
+            ModifyIcon();
+
+            if (oldLight != IntPtr.Zero) NativeShell.DestroyIcon(oldLight);
+            if (oldDark != IntPtr.Zero) NativeShell.DestroyIcon(oldDark);
+        });
+    }
 
     public void RefreshIconForTheme() =>
         Post(() =>
@@ -152,6 +177,7 @@ internal sealed class ShellHost : IDisposable
             return;
         }
 
+        NativeShell.WTSRegisterSessionNotification(_hwnd, NativeShell.NotifyForThisSession);
         AddIcon();
         _ready.Set();
 
@@ -179,6 +205,12 @@ internal sealed class ShellHost : IDisposable
                         NativeShell.GetCursorPos(out var point);
                         TrayRightClick?.Invoke(point.X, point.Y);
                     }
+                    else if (mouseMessage == NativeShell.WmMouseWheel)
+                    {
+                        // wParam 高 16 位是有符号的滚轮增量
+                        var delta = (short)((wParam.ToInt64() >> 16) & 0xFFFF);
+                        TrayScrolled?.Invoke(delta);
+                    }
                     return IntPtr.Zero;
                 }
                 case NativeShell.WmHotkey:
@@ -190,6 +222,13 @@ internal sealed class ShellHost : IDisposable
                 case NativeShell.WmDisplayChange:
                     DisplayChanged?.Invoke();
                     return IntPtr.Zero;
+                case NativeShell.WmWtsSessionChange:
+                {
+                    var code = wParam.ToInt32();
+                    if (code == NativeShell.WtsSessionLock) SessionLockChanged?.Invoke(true);
+                    else if (code == NativeShell.WtsSessionUnlock) SessionLockChanged?.Invoke(false);
+                    return IntPtr.Zero;
+                }
                 case NativeShell.WmPowerBroadcast:
                     if (wParam.ToInt64() == NativeShell.PbtApmResumeAutomatic) DisplayChanged?.Invoke();
                     return IntPtr.Zero;
