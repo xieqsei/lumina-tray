@@ -1,0 +1,14 @@
+# 构建产物
+bin/
+obj/
+publish/
+*.user
+*.suo
+.vs/
+
+# 生成的图标（由 tools/make-icons.ps1 产出，仓库内保留以免每次构建都依赖脚本）
+# 需要重新生成时运行脚本即可，产物仍然提交，方便 CI 直接构建
+!src/LuminaTray.App/Assets/*.ico
+
+# 运行时数据
+*.log
