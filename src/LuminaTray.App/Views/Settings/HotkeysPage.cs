@@ -12,40 +12,43 @@ internal static class HotkeysPage
         var settings = context.Settings;
         var page = SettingsUi.Page();
 
-        page.Children.Add(SettingsUi.SectionTitle(Strings.T("h_title"), palette));
         page.Children.Add(SettingsUi.Body(Strings.T("h_desc"), palette));
 
-        if (settings.Hotkeys.Count == 0)
-        {
-            page.Children.Add(SettingsUi.Card(SettingsUi.Body(Strings.T("h_empty"), palette), palette));
-        }
+        // ------------------------------------------------------------ 快捷键列表
+
+        var hotkeys = SettingsUi.Section(palette, Strings.T("h_title"), Glyphs.Keyboard);
+
+        if (settings.Hotkeys.Count == 0) hotkeys.Note(Strings.T("h_empty"));
 
         foreach (var entry in settings.Hotkeys.ToList())
         {
-            page.Children.Add(EntryCard(context, entry));
+            hotkeys.Raw(EntryRow(context, entry));
         }
 
-        page.Children.Add(SettingsUi.Card(
-            SettingsUi.LinkButton($"+ {Strings.T("h_add")}", palette, () =>
+        hotkeys.Raw(RowHost(SettingsUi.LinkButton($"+ {Strings.T("h_add")}", () =>
+        {
+            context.Update(s => s.Hotkeys.Add(new HotkeyEntry
             {
-                context.Update(s => s.Hotkeys.Add(new HotkeyEntry
-                {
-                    Command = HotkeyCommands.BrightnessUp,
-                    Value = 5,
-                }));
-                context.Save();
-                context.HotkeysChanged();
-                context.RefreshPage();
-            }), palette));
+                Command = HotkeyCommands.BrightnessUp,
+                Value = 5,
+            }));
+            context.Save();
+            context.HotkeysChanged();
+            context.RefreshPage();
+        })));
+
+        page.Children.Add(hotkeys.Root);
 
         // ------------------------------------------------------------ 亮度级别调整
+
+        var adjust = SettingsUi.Section(palette, Strings.T("sec_adjust"), Glyphs.Keyboard);
 
         var stepEntry = settings.Hotkeys.FirstOrDefault(item =>
             item.Command == HotkeyCommands.BrightnessUp || item.Command == HotkeyCommands.BrightnessDown);
         var step = stepEntry?.Value ?? settings.BrightnessStep;
 
-        page.Children.Add(SettingsUi.Row(palette, Strings.T("h_level_title"), Strings.T("h_level_desc"),
-            SettingsUi.Number(palette, step, 1, 100, value =>
+        adjust.Row(Strings.T("h_level_title"), Strings.T("h_level_desc"),
+            SettingsUi.Slider(step, 1, 100, value =>
             {
                 var rounded = (int)Math.Round(value);
                 context.Update(s =>
@@ -58,62 +61,79 @@ internal static class HotkeysPage
                     }
                 });
                 context.Save();
-            }, 90)));
+            }, 200), glyph: Glyphs.Sliders);
 
-        page.Children.Add(SettingsUi.Row(palette, Strings.T("h_break_title"), Strings.T("h_break_desc"),
-            SettingsUi.Toggle(settings.BreakLinkedLevels, palette, value =>
+        adjust.Row(Strings.T("h_break_title"), Strings.T("h_break_desc"),
+            SettingsUi.Toggle(settings.BreakLinkedLevels, value =>
             {
                 context.Update(s => s.BreakLinkedLevels = value);
                 context.Save();
                 context.HotkeysChanged();
-            })));
+            }), glyph: Glyphs.Behavior);
+
+        page.Children.Add(adjust.Root);
 
         // ------------------------------------------------------------ 滚轮
 
-        page.Children.Add(SettingsUi.SectionTitle(Strings.T("h_scroll_title"), palette));
+        var scroll = SettingsUi.Section(palette, Strings.T("h_scroll_title"), Glyphs.Sliders);
 
-        var scrollDetail = new StackPanel { Spacing = 0 };
-        scrollDetail.Children.Add(SettingsUi.SubRow(palette, Strings.T("h_scroll_amount"), null,
-            SettingsUi.Number(palette, settings.ScrollAmount, 1, 100, value =>
-            {
-                context.Update(s => s.ScrollAmount = (int)Math.Round(value));
-                context.Save();
-            }, 90)));
-        scrollDetail.Children.Add(SettingsUi.SubRow(palette, Strings.T("h_invert_title"), Strings.T("h_invert_desc"),
-            SettingsUi.Toggle(settings.InvertScroll, palette, value =>
-            {
-                context.Update(s => s.InvertScroll = value);
-                context.Save();
-            })));
+        var scrollDetail = SettingsUi.SubList(
+            SettingsUi.SubRow(palette, Strings.T("h_scroll_amount"), null,
+                SettingsUi.Slider(settings.ScrollAmount, 1, 100, value =>
+                {
+                    context.Update(s => s.ScrollAmount = (int)Math.Round(value));
+                    context.Save();
+                }, 200)),
+            SettingsUi.SubRow(palette, Strings.T("h_invert_title"), Strings.T("h_invert_desc"),
+                SettingsUi.Toggle(settings.InvertScroll, value =>
+                {
+                    context.Update(s => s.InvertScroll = value);
+                    context.Save();
+                })));
 
-        page.Children.Add(SettingsUi.Row(palette, Strings.T("h_scroll_title"), Strings.T("h_scroll_desc"),
-            SettingsUi.Toggle(settings.ScrollAdjust, palette, value =>
+        scroll.Row(Strings.T("h_scroll_desc"), null,
+            SettingsUi.Toggle(settings.ScrollAdjust, value =>
             {
                 context.Update(s => s.ScrollAdjust = value);
                 context.Save();
-            }), scrollDetail));
+            }), scrollDetail, glyph: Glyphs.Up);
+
+        page.Children.Add(scroll.Root);
 
         // ------------------------------------------------------------ 关闭显示器行为
 
-        page.Children.Add(SettingsUi.SectionTitle(Strings.T("h_tod_title"), palette));
+        var sleep = SettingsUi.Section(palette, Strings.T("h_tod_title"), Glyphs.Power);
 
         var sleepItems = new[]
         {
             Strings.T("h_tod_none"), Strings.T("h_tod_soft"), Strings.T("h_tod_hard"), Strings.T("h_tod_both"),
         };
         var sleepIndex = settings.SleepAction switch { "none" => 0, "ddcci" => 2, "ps_ddcci" => 3, _ => 1 };
-        page.Children.Add(SettingsUi.Row(palette, Strings.T("h_tod_title"), Strings.T("h_tod_desc"),
-            SettingsUi.Combo(palette, sleepItems, sleepIndex, index =>
+
+        var sleepNote = UiKit.Text($"* {Strings.T("h_tod_note")}", 12, palette.TextSecondary);
+        sleepNote.TextWrapping = TextWrapping.Wrap;
+
+        sleep.Row(Strings.T("h_tod_desc"), null,
+            SettingsUi.Combo(sleepItems, sleepIndex, index =>
             {
                 context.Update(s => s.SleepAction = index switch { 0 => "none", 2 => "ddcci", 3 => "ps_ddcci", _ => "ps" });
                 context.Save();
             }),
-            expandable: SettingsUi.Body($"* {Strings.T("h_tod_note")}", palette)));
+            expandable: sleepNote, glyph: Glyphs.Power);
+
+        page.Children.Add(sleep.Root);
 
         return page;
     }
 
-    private static Border EntryCard(SettingsContext context, HotkeyEntry entry)
+    /// <summary>卡片内的自定义行：补齐左右内边距。</summary>
+    private static Border RowHost(UIElement child) => new()
+    {
+        Padding = new Thickness(SettingsUi.CardPadding, 10, SettingsUi.CardPadding, 10),
+        Child = child,
+    };
+
+    private static Border EntryRow(SettingsContext context, HotkeyEntry entry)
     {
         var palette = context.Palette;
 
@@ -128,7 +148,7 @@ internal static class HotkeysPage
         var actionIndex = Array.IndexOf(actionIds, entry.Command);
         if (actionIndex < 0) actionIndex = 0;
 
-        var actionCombo = SettingsUi.Combo(palette, actions, actionIndex, index =>
+        var actionCombo = SettingsUi.Combo(actions, actionIndex, index =>
         {
             entry.Command = actionIds[index];
             context.Save();
@@ -136,13 +156,13 @@ internal static class HotkeysPage
             context.RefreshPage();
         }, 150);
 
-        var valueBox = SettingsUi.Number(palette, entry.Value, 0, 100, value =>
+        var valueBox = SettingsUi.Slider(entry.Value, 0, 100, value =>
         {
             entry.Value = (int)Math.Round(value);
             context.Save();
-        }, 80);
+        }, 150);
 
-        var valuesBox = SettingsUi.Input(palette, entry.Values, "0,25,50,75,100", text =>
+        var valuesBox = SettingsUi.Input(entry.Values, "0,25,50,75,100", text =>
         {
             entry.Values = text;
             context.Save();
@@ -207,6 +227,6 @@ internal static class HotkeysPage
         Grid.SetColumn(remove, 3);
         head.Children.Add(remove);
 
-        return SettingsUi.Card(head, palette, new Thickness(18, 10, 14, 10));
+        return RowHost(head);
     }
 }

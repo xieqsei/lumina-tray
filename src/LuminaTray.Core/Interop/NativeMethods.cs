@@ -103,4 +103,9 @@ internal static class Native
     [DllImport("dxva2.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool SetVCPFeature(IntPtr hMonitor, byte code, uint value);
+
+    /// <summary>读取显示器的能力字符串（形如 <c>(prot(monitor)vcp(10 12 60 62 D6))</c>）。</summary>
+    [DllImport("dxva2.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool CapabilitiesRequestAndCapabilitiesReply(IntPtr hMonitor, byte[] buffer, uint bufferLength);
 }

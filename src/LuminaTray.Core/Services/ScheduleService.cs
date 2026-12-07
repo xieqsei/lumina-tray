@@ -18,6 +18,7 @@ public sealed class ScheduleService : IDisposable
     private bool _idleApplied;
     private CancellationTokenSource? _fade;
     private bool _paused;
+    private bool _running;
 
     public ScheduleService(MonitorService monitors, SettingsStore settings)
     {
@@ -39,13 +40,13 @@ public sealed class ScheduleService : IDisposable
 
     public int AppliedPercent => _appliedPercent;
 
-    public void Start()
-    {
-        _timer.Change(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(20));
-        Log.Write("定时调整服务已启动");
-    }
+    public void Start() => UpdateTimer();
 
-    public void Stop() => _timer.Change(Timeout.Infinite, Timeout.Infinite);
+    public void Stop()
+    {
+        _running = false;
+        _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+    }
 
     /// <summary>应用启动时立刻按当前时间点调整一次。</summary>
     public void ApplyAtStartup()
@@ -54,7 +55,26 @@ public sealed class ScheduleService : IDisposable
     }
 
     /// <summary>设置变化后立刻重新计算（例如用户改了时间点）。</summary>
-    public void Reapply() => Tick(force: true);
+    public void Reapply()
+    {
+        UpdateTimer();
+        Tick(force: true);
+    }
+
+    /// <summary>
+    /// 只在真的配了时间点时才让定时器跑。没有时间点时 Tick 第一件事就是返回，
+    /// 每 20 秒唤醒一次线程池纯属浪费。
+    /// </summary>
+    private void UpdateTimer()
+    {
+        var needed = _settings.Current.AdjustmentTimes.Count > 0;
+        if (needed == _running) return;
+        _running = needed;
+        _timer.Change(
+            needed ? TimeSpan.FromSeconds(2) : Timeout.InfiniteTimeSpan,
+            needed ? TimeSpan.FromSeconds(20) : Timeout.InfiniteTimeSpan);
+        Log.Write(needed ? "定时调整服务已启动" : "未配置定时调整，定时器保持停止");
+    }
 
     private void Tick(bool force = false)
     {

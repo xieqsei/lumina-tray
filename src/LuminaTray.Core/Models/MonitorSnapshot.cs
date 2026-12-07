@@ -33,6 +33,13 @@ public sealed record MonitorSnapshot(
     bool SupportsVolume,
     bool UsesWmi,
     bool ExtendedProbed,
+    /// <summary>当前输入源（VCP 0x60 的值）。</summary>
+    int InputSource,
+    bool SupportsInput,
+    /// <summary>显示器报告的可选输入源（空格分隔的十进制值，如 "15 17"）。未报告时为 null。</summary>
+    string? InputSources,
+    /// <summary>该显示器报告支持的 VCP 代码（空格分隔的十六进制，如 "10 12 60 62 D6"）。未探测到时为 null。</summary>
+    string? VcpCodes,
     string? Error);
 
 public readonly record struct FeatureRange(int Min, int Max);

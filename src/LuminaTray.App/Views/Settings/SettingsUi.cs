@@ -8,46 +8,30 @@ using Windows.UI;
 namespace LuminaTray.App.Views.Settings;
 
 /// <summary>
-/// 设置页的控件工厂。目标是复刻 Twinkle Tray 的排布：
-/// 每个选项是一张独立边框卡片，左侧标题/说明，右侧控件，可展开项在下方追加子行。
+/// 设置页的控件工厂。视觉对齐 AutoHotPie：每个分区一张圆角 8 的半透明卡片，
+/// 分区标题（图标 + 15px 半粗）内嵌在卡片里，行间用内缩 16px 的分隔线。
 /// </summary>
 internal static class SettingsUi
 {
-    internal const double RowPaddingLeft = 22;
-    internal const double RowPaddingRight = 18;
+    public const double CardPadding = 16;
 
-    public static StackPanel Page()
-    {
-        // Windows 11 设置页卡片间距约 8px
-        return new StackPanel { Spacing = 8, Padding = new Thickness(0, 0, 0, 32) };
-    }
+    public static StackPanel Page() => new() { Spacing = 0, Padding = new Thickness(0, 0, 0, 24) };
 
     public static TextBlock PageTitle(string text, Palette palette)
     {
-        var title = new TextBlock
+        return new TextBlock
         {
             Text = text,
             FontFamily = UiKit.FontDisplay,
             FontSize = 28,
             FontWeight = FontWeights.SemiBold,
             Foreground = UiKit.Brush(palette.TextPrimary),
-            Margin = new Thickness(2, 0, 0, 18),
-        };
-        return title;
-    }
-
-    public static TextBlock SectionTitle(string text, Palette palette)
-    {
-        return new TextBlock
-        {
-            Text = text,
-            FontSize = 15,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = UiKit.Brush(palette.TextPrimary),
-            Margin = new Thickness(2, 20, 0, 10),
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 16),
         };
     }
 
+    /// <summary>页面顶部的说明段（标题下方，卡片之外）。</summary>
     public static TextBlock Body(string text, Palette palette)
     {
         return new TextBlock
@@ -56,38 +40,55 @@ internal static class SettingsUi
             FontSize = 12.5,
             Foreground = UiKit.Brush(palette.TextSecondary),
             TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(2, 0, 0, 8),
+            Margin = new Thickness(0, 0, 0, 12),
             LineHeight = 19,
         };
     }
 
-    public static Border Card(UIElement child, Palette palette, Thickness? padding = null)
+    /// <summary>带标题的分区卡片。</summary>
+    public static SettingsCard Section(Palette palette, string title, string glyph, string? description = null)
+        => new(palette, title, glyph, description);
+
+    /// <summary>无标题的卡片（把若干行归成一组）。</summary>
+    public static SettingsCard Card(Palette palette) => new(palette, null, null, null);
+
+    /// <summary>
+    /// 分组小标题：放在卡片外面，用于「卡片外置标题 + 一组卡片」的版式。
+    /// 给 <paramref name="glyph"/> 时在文字左侧画一个同色图标。
+    /// </summary>
+    public static FrameworkElement SectionTitle(Palette palette, string text, string? glyph = null)
     {
-        return new Border
+        var label = new TextBlock
         {
-            Child = child,
-            Background = UiKit.Brush(palette.CardSolid),
-            BorderBrush = UiKit.Brush(palette.CardStroke),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(4),
-            Padding = padding ?? new Thickness(RowPaddingLeft, 14, RowPaddingRight, 14),
+            Text = text,
+            FontSize = 14,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = UiKit.Brush(palette.TextPrimary),
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center,
         };
+
+        if (string.IsNullOrEmpty(glyph))
+        {
+            label.Margin = new Thickness(0, 16, 0, 8);
+            return label;
+        }
+
+        var panel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            Margin = new Thickness(0, 16, 0, 8),
+        };
+        panel.Children.Add(UiKit.Glyph(glyph!, 16, palette.TextSecondary));
+        panel.Children.Add(label);
+        return panel;
     }
 
-    /// <summary>一行选项：左侧标题（可选说明），右侧控件；expandable 挂在下方并默认折叠。</summary>
-    public static Border Row(
-        Palette palette,
-        string title,
-        string? description = null,
-        FrameworkElement? control = null,
-        FrameworkElement? expandable = null,
-        double controlMinWidth = 0)
+    /// <summary>行左侧的文字组：标题（14）+ 可选说明（12）。</summary>
+    public static StackPanel Labels(Palette palette, string title, string? description)
     {
-        var header = new Grid { ColumnSpacing = 12 };
-        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        var text = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
+        var text = new StackPanel { Spacing = 2 };
         text.Children.Add(new TextBlock
         {
             Text = title,
@@ -104,62 +105,36 @@ internal static class SettingsUi
                 Foreground = UiKit.Brush(palette.TextSecondary),
                 TextWrapping = TextWrapping.Wrap,
                 LineHeight = 17,
-                MaxWidth = 430,
+                MaxWidth = 420,
                 HorizontalAlignment = HorizontalAlignment.Left,
             });
         }
-        Grid.SetColumn(text, 0);
-        header.Children.Add(text);
-
-        if (control is not null)
-        {
-            control.VerticalAlignment = VerticalAlignment.Center;
-            if (controlMinWidth > 0) control.MinWidth = controlMinWidth;
-            Grid.SetColumn(control, 1);
-            header.Children.Add(control);
-        }
-        else if (expandable is not null)
-        {
-            // 没有右侧控件时给展开项一个箭头，和参考实现一致
-            var chevron = Chevron(palette);
-            Grid.SetColumn(chevron, 1);
-            header.Children.Add(chevron);
-        }
-
-        if (expandable is null) return Card(header, palette);
-
-        var stack = new StackPanel { Spacing = 0 };
-        stack.Children.Add(header);
-
-        var childHost = new Border
-        {
-            Child = expandable,
-            Visibility = Visibility.Collapsed,
-            Margin = new Thickness(0, 12, 0, 0),
-            Padding = new Thickness(0, 10, 0, 0),
-            BorderThickness = new Thickness(0, 1, 0, 0),
-            BorderBrush = UiKit.Brush(palette.CardStroke),
-        };
-        stack.Children.Add(childHost);
-
-        var chevronButton = header.Children[^1] as TextBlock;
-        void Toggle()
-        {
-            var show = childHost.Visibility == Visibility.Collapsed;
-            childHost.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-            if (chevronButton is not null) chevronButton.Text = show ? Glyphs.ChevronUp : Glyphs.ChevronDown;
-        }
-
-        if (chevronButton is not null)
-        {
-            chevronButton.Tapped += (_, e) => { e.Handled = true; Toggle(); };
-        }
-        text.Tapped += (_, e) => { e.Handled = true; Toggle(); };
-
-        return Card(stack, palette);
+        return text;
     }
 
-    /// <summary>可展开项内部的子行（无外框，左侧缩进）。</summary>
+    /// <summary>独立卡片：内容自带排版（显示器信息、快捷键条目、时间点等）。</summary>
+    public static Border Tile(Palette palette, UIElement child, Thickness? padding = null)
+    {
+        return new Border
+        {
+            Child = child,
+            Background = UiKit.Brush(palette.CardBackground),
+            BorderBrush = UiKit.Brush(palette.CardStroke),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = padding ?? new Thickness(CardPadding, 12, CardPadding, 12),
+            Margin = new Thickness(0, 0, 0, 12),
+        };
+    }
+
+    public static Border Divider(Palette palette) => new()
+    {
+        Height = 1,
+        Background = UiKit.Brush(palette.Divider),
+        Margin = new Thickness(CardPadding, 0, CardPadding, 0),
+    };
+
+    /// <summary>可展开行内部的子行（无外框，已自带内边距）。</summary>
     public static Grid SubRow(Palette palette, string? title, string? description, FrameworkElement? control)
     {
         var grid = new Grid { ColumnSpacing = 12, Margin = new Thickness(0, 0, 0, 10) };
@@ -182,7 +157,7 @@ internal static class SettingsUi
             text.Children.Add(new TextBlock
             {
                 Text = description,
-                FontSize = 11.5,
+                FontSize = 12,
                 Foreground = UiKit.Brush(palette.TextSecondary),
                 TextWrapping = TextWrapping.Wrap,
                 MaxWidth = 400,
@@ -205,86 +180,39 @@ internal static class SettingsUi
         return grid;
     }
 
-    /// <summary>
-    /// 自绘开关。WinUI 的 ToggleSwitch 把文字放在滑块之后，而参考实现是文字在前，
-    /// 这里按参考样式重画一个（文字 + 胶囊轨道 + 圆点）。
-    /// </summary>
-    public static FrameworkElement Toggle(bool value, Palette palette, Action<bool> changed, bool showLabels = true)
+    public static StackPanel SubList(params UIElement[] rows)
     {
-        var state = value;
-
-        var label = new TextBlock
-        {
-            Text = value ? Strings.T("on") : Strings.T("off"),
-            FontSize = 12.5,
-            Foreground = UiKit.Brush(palette.TextPrimary),
-            VerticalAlignment = VerticalAlignment.Center,
-            MinWidth = showLabels ? 30 : 0,
-            Visibility = showLabels ? Visibility.Visible : Visibility.Collapsed,
-        };
-
-        var knob = new Border
-        {
-            Width = 14,
-            Height = 14,
-            CornerRadius = new CornerRadius(7),
-            Background = UiKit.Brush(Color.FromArgb(255, 255, 255, 255)),
-        };
-
-        var track = new Border
-        {
-            Width = 40,
-            Height = 20,
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(3),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = knob,
-            Background = UiKit.Brush(TrackColor(value, palette)),
-        };
-        knob.HorizontalAlignment = value ? HorizontalAlignment.Right : HorizontalAlignment.Left;
-
-        var host = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            VerticalAlignment = VerticalAlignment.Center,
-            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-        };
-        host.Children.Add(label);
-        host.Children.Add(track);
-        AutomationProperties.SetName(host, value ? Strings.T("on") : Strings.T("off"));
-
-        host.Tapped += (_, e) =>
-        {
-            e.Handled = true;
-            state = !state;
-            knob.HorizontalAlignment = state ? HorizontalAlignment.Right : HorizontalAlignment.Left;
-            track.Background = UiKit.Brush(TrackColor(state, palette));
-            label.Text = state ? Strings.T("on") : Strings.T("off");
-            changed(state);
-        };
-
-        return host;
+        var stack = new StackPanel { Spacing = 0 };
+        foreach (var row in rows) stack.Children.Add(row);
+        return stack;
     }
 
-    private static Color TrackColor(bool on, Palette palette)
+    /// <summary>原生开关（AutoHotPie 用系统 ToggleSwitch，不带文字）。</summary>
+    public static ToggleSwitch Toggle(bool value, Action<bool> changed)
     {
-        if (on) return palette.Accent;
-        return palette.IsDark
-            ? Color.FromArgb(255, 90, 90, 90)
-            : Color.FromArgb(255, 138, 138, 138);
+        var toggle = new ToggleSwitch
+        {
+            IsOn = value,
+            OnContent = string.Empty,
+            OffContent = string.Empty,
+            MinWidth = 0,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        toggle.Toggled += (_, _) => changed(toggle.IsOn);
+        return toggle;
     }
 
-    public static ComboBox Combo(Palette palette, IReadOnlyList<string> items, int selected, Action<int> changed, double minWidth = 150)
+    public static ComboBox Combo(IReadOnlyList<string> items, int selected, Action<int> changed, double minWidth = 150)
     {
         var combo = new ComboBox
         {
             MinWidth = minWidth,
             MaxWidth = 260,
-            SelectedIndex = selected,
             VerticalAlignment = VerticalAlignment.Center,
         };
         foreach (var item in items) combo.Items.Add(item);
+        // SelectedIndex 必须在 Items 之后设，否则会被控件在填充时清成 -1
+        combo.SelectedIndex = selected;
         combo.SelectionChanged += (_, _) =>
         {
             if (combo.SelectedIndex >= 0) changed(combo.SelectedIndex);
@@ -292,28 +220,47 @@ internal static class SettingsUi
         return combo;
     }
 
-    public static NumberBox Number(Palette palette, double value, double min, double max,
-        Action<double> changed, double width = 110, double smallChange = 1)
+    /// <summary>
+    /// 行右侧的数值滑块（照 PiezzaKey：数值在上、滑块在下，整块固定宽度）。
+    /// <paramref name="format"/> 决定数值文案，默认取整；拖动时数值与回调同步更新。
+    /// </summary>
+    public static FrameworkElement Slider(double value, double min, double max, Action<double> changed,
+        double width = 220, double step = 1, Func<double, string>? format = null)
     {
-        var box = new NumberBox
+        var label = new TextBlock
         {
-            Value = value,
+            Text = format?.Invoke(value) ?? $"{Math.Round(value):0}",
+            FontSize = 12,
+            Opacity = 0.7,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 0, 0, 2),
+        };
+
+        var slider = new Slider
+        {
             Minimum = min,
             Maximum = max,
-            SmallChange = smallChange,
+            StepFrequency = step,
+            Value = Math.Clamp(value, min, max),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        slider.ValueChanged += (_, e) =>
+        {
+            label.Text = format?.Invoke(e.NewValue) ?? $"{Math.Round(e.NewValue):0}";
+            changed(step >= 1 ? Math.Round(e.NewValue) : e.NewValue);
+        };
+
+        var panel = new StackPanel
+        {
             Width = width,
-            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        box.ValueChanged += (_, e) =>
-        {
-            if (double.IsNaN(e.NewValue)) return;
-            changed(e.NewValue);
-        };
-        return box;
+        panel.Children.Add(label);
+        panel.Children.Add(slider);
+        return panel;
     }
 
-    public static TextBox Input(Palette palette, string value, string placeholder, Action<string> commit, double width = 180)
+    public static TextBox Input(string value, string placeholder, Action<string> commit, double width = 180)
     {
         var box = new TextBox
         {
@@ -332,14 +279,13 @@ internal static class SettingsUi
         return box;
     }
 
-    public static Button LinkButton(string text, Palette palette, Action click, double minWidth = 0)
+    /// <summary>默认样式的按钮（PiezzaKey 不自定义圆角与内边距，交给 Fluent 默认样式）。</summary>
+    public static Button LinkButton(string text, Action click, double minWidth = 0)
     {
         var button = new Button
         {
             Content = text,
             MinWidth = minWidth,
-            Padding = new Thickness(14, 6, 14, 6),
-            CornerRadius = new CornerRadius(4),
             VerticalAlignment = VerticalAlignment.Center,
         };
         button.Click += (_, _) => click();
@@ -354,29 +300,12 @@ internal static class SettingsUi
         return button;
     }
 
-    public static TextBlock Chevron(Palette palette)
-    {
-        var glyph = UiKit.Glyph(Glyphs.ChevronDown, 12, palette.TextSecondary);
-        glyph.VerticalAlignment = VerticalAlignment.Center;
-        glyph.Padding = new Thickness(6, 4, 6, 4);
-        return glyph;
-    }
-
-    /// <summary>把若干子行包进一个可展开内容里。</summary>
-    public static StackPanel SubList(params UIElement[] rows)
-    {
-        var stack = new StackPanel { Spacing = 0 };
-        foreach (var row in rows) stack.Children.Add(row);
-        return stack;
-    }
-
-    public static Border Pill(string text, Color background, Color foreground)
-    {
+    public static Border Pill(string text, Color background, Color foreground)    {
         return new Border
         {
             Background = UiKit.Brush(background),
             CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(7, 2, 7, 2),
+            Padding = new Thickness(8, 2, 8, 2),
             VerticalAlignment = VerticalAlignment.Center,
             Child = new TextBlock
             {
@@ -391,6 +320,221 @@ internal static class SettingsUi
     {
         var value = ((minutes % 1440) + 1440) % 1440;
         return $"{value / 60:00}:{value % 60:00}";
+    }
+}
+
+/// <summary>
+/// 分区卡片构建器：标题行 + 若干行（行间自动插内缩分隔线），可选展开内容。
+/// 用法：<c>SettingsUi.Section(p, title, glyph).Row(...).Row(...).Root</c>
+/// </summary>
+internal sealed class SettingsCard
+{
+    private readonly Palette _palette;
+    private readonly StackPanel _stack;
+    private bool _hasRow;
+
+    public SettingsCard(Palette palette, string? title, string? glyph, string? description)
+    {
+        _palette = palette;
+        _stack = new StackPanel();
+
+        if (!string.IsNullOrEmpty(title))
+        {
+            var header = new Grid
+            {
+                Padding = new Thickness(SettingsUi.CardPadding, 12, SettingsUi.CardPadding, 4),
+                ColumnSpacing = 8,
+            };
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var label = new TextBlock
+            {
+                Text = title,
+                FontSize = 15,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = UiKit.Brush(palette.TextPrimary),
+                VerticalAlignment = VerticalAlignment.Center,
+                TextWrapping = TextWrapping.Wrap,
+            };
+
+            if (!string.IsNullOrEmpty(glyph))
+            {
+                var icon = UiKit.Glyph(glyph, 15, palette.TextSecondary);
+                icon.HorizontalAlignment = HorizontalAlignment.Left;
+                Grid.SetColumn(icon, 0);
+                header.Children.Add(icon);
+                Grid.SetColumn(label, 1);
+            }
+            else
+            {
+                Grid.SetColumn(label, 0);
+                Grid.SetColumnSpan(label, 2);
+            }
+            header.Children.Add(label);
+            _stack.Children.Add(header);
+
+            if (!string.IsNullOrEmpty(description))
+            {
+                var note = new TextBlock
+                {
+                    Text = description,
+                    FontSize = 12,
+                    Foreground = UiKit.Brush(palette.TextSecondary),
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(SettingsUi.CardPadding + 23, 0, SettingsUi.CardPadding, 8),
+                };
+                _stack.Children.Add(note);
+            }
+        }
+
+        Root = new Border
+        {
+            Background = UiKit.Brush(palette.CardBackground),
+            BorderBrush = UiKit.Brush(palette.CardStroke),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Margin = new Thickness(0, 0, 0, 12),
+            Child = _stack,
+        };
+    }
+
+    public Border Root { get; }
+
+    /// <summary>普通行：图标 + 标题 / 说明 + 控件；给 expandable 时整行可展开。</summary>
+    public SettingsCard Row(string title, string? description = null, FrameworkElement? control = null,
+        FrameworkElement? expandable = null, double controlMinWidth = 0, string? glyph = null)
+    {
+        var hasGlyph = !string.IsNullOrEmpty(glyph);
+
+        var header = new Grid
+        {
+            Padding = new Thickness(SettingsUi.CardPadding, 10, SettingsUi.CardPadding, 10),
+            ColumnSpacing = 12,
+        };
+
+        var column = 0;
+        if (hasGlyph)
+        {
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var icon = UiKit.Glyph(glyph!, 16, _palette.TextSecondary);
+            Grid.SetColumn(icon, column);
+            header.Children.Add(icon);
+            column++;
+        }
+
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var textColumn = column;
+        column++;
+
+        if (control is not null)
+        {
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        }
+        if (expandable is not null)
+        {
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        }
+
+        var text = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        text.Children.Add(new TextBlock
+        {
+            Text = title,
+            FontSize = 14,
+            Foreground = UiKit.Brush(_palette.TextPrimary),
+            TextWrapping = TextWrapping.Wrap,
+        });
+        if (!string.IsNullOrEmpty(description))
+        {
+            text.Children.Add(new TextBlock
+            {
+                Text = description,
+                FontSize = 12,
+                Foreground = UiKit.Brush(_palette.TextSecondary),
+                // 说明保持单行：不换行也不设最大宽度，交给外层按需横向排布
+                TextWrapping = TextWrapping.NoWrap,
+                HorizontalAlignment = HorizontalAlignment.Left,
+            });
+        }
+        Grid.SetColumn(text, textColumn);
+        header.Children.Add(text);
+
+        if (control is not null)
+        {
+            control.VerticalAlignment = VerticalAlignment.Center;
+            if (controlMinWidth > 0) control.MinWidth = controlMinWidth;
+            Grid.SetColumn(control, column);
+            header.Children.Add(control);
+            column++;
+        }
+        if (expandable is not null)
+        {
+            var chevron = UiKit.Glyph(Glyphs.ChevronDown, 12, _palette.TextSecondary);
+            chevron.Padding = new Thickness(6, 4, 6, 4);
+            Grid.SetColumn(chevron, column);
+            header.Children.Add(chevron);
+        }
+
+        AddRow(header);
+
+        if (expandable is null) return this;
+
+        var detail = new StackPanel { Visibility = Visibility.Collapsed };
+        detail.Children.Add(SettingsUi.Divider(_palette));
+        detail.Children.Add(new Border
+        {
+            Child = expandable,
+            Padding = new Thickness(SettingsUi.CardPadding, 10, SettingsUi.CardPadding, 12),
+        });
+        _stack.Children.Add(detail);
+
+        var chevronGlyph = header.Children[^1] as TextBlock;
+        void Toggle()
+        {
+            var show = detail.Visibility == Visibility.Collapsed;
+            detail.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            if (chevronGlyph is not null) chevronGlyph.Text = show ? Glyphs.ChevronUp : Glyphs.ChevronDown;
+        }
+
+        if (chevronGlyph is not null)
+        {
+            chevronGlyph.Tapped += (_, e) => { e.Handled = true; Toggle(); };
+        }
+        text.Tapped += (_, e) => { e.Handled = true; Toggle(); };
+
+        return this;
+    }
+
+    /// <summary>自定义行：调用方自己排版，内外边距已由卡片处理。</summary>
+    public SettingsCard Raw(UIElement row)
+    {
+        AddRow(row);
+        return this;
+    }
+
+    /// <summary>卡片内的说明文字（无控件行）。</summary>
+    public SettingsCard Note(string text)
+    {
+        AddRow(new Border
+        {
+            Padding = new Thickness(SettingsUi.CardPadding, 10, SettingsUi.CardPadding, 12),
+            Child = new TextBlock
+            {
+                Text = text,
+                FontSize = 12,
+                Foreground = UiKit.Brush(_palette.TextSecondary),
+                TextWrapping = TextWrapping.Wrap,
+                LineHeight = 17,
+            },
+        });
+        return this;
+    }
+
+    private void AddRow(UIElement row)
+    {
+        if (_hasRow) _stack.Children.Add(SettingsUi.Divider(_palette));
+        _stack.Children.Add(row);
+        _hasRow = true;
     }
 }
 
@@ -410,9 +554,22 @@ internal static class Glyphs
     public const string Up = "\uE74A";
     public const string Down = "\uE74B";
     public const string Refresh = "\uE72C";
+    public const string Color = "\uE790";
     public const string Brightness = "\uE706";
     public const string Contrast = "\uE793";
     public const string Volume = "\uE767";
     public const string Info = "\uE946";
     public const string Power = "\uE7E8";
+    // 以下取自 PiezzaKey 设置页实际使用的码点，语义已在其界面上验证
+    public const string Window = "\uE81E";
+    public const string View = "\uE7B3";
+    public const string Globe = "\uE774";
+    public const string Edit = "\uE70F";
+    public const string Behavior = "\uE7C1";
+    public const string Diagnostic = "\uE9D9";
+    public const string Anim = "\uE768";
+    public const string Lock = "\uE72E";
+    public const string Save = "\uE74E";
+    public const string IconSize = "\uE8B9";
+    public const string Sync = "\uE71B";
 }

@@ -8,6 +8,7 @@ internal sealed class PhysicalMonitor : IDisposable
 {
     internal const byte VcpBrightness = 0x10;
     internal const byte VcpContrast = 0x12;
+    internal const byte VcpInputSource = 0x60;
     internal const byte VcpVolume = 0x62;
     internal const byte VcpPowerMode = 0xD6;
 
@@ -46,6 +47,25 @@ internal sealed class PhysicalMonitor : IDisposable
     }
 
     public bool SetVcp(byte code, uint value) => IsValid && Interop.Native.SetVCPFeature(_handle, code, value);
+
+    /// <summary>读取能力字符串。比普通 VCP 读写慢，只在扩展探测时调用一次。</summary>
+    internal bool TryGetCapabilities(out string capabilities)
+    {
+        capabilities = string.Empty;
+        if (!IsValid) return false;
+
+        var buffer = new byte[2048];
+        if (!Interop.Native.CapabilitiesRequestAndCapabilitiesReply(_handle, buffer, (uint)buffer.Length))
+            return false;
+
+        var length = Array.IndexOf(buffer, (byte)0);
+        if (length <= 0) length = buffer.Length;
+        var text = System.Text.Encoding.ASCII.GetString(buffer, 0, length).Trim();
+        if (text.Length == 0) return false;
+
+        capabilities = text;
+        return true;
+    }
 
     public void Dispose()
     {

@@ -8,7 +8,8 @@ internal sealed class SettingsContext
 {
     public required SettingsStore Store { get; init; }
     public required MonitorService Monitors { get; init; }
-    public required Palette Palette { get; init; }
+    /// <summary>设置页取色用的调色板。切换主题时由设置窗口就地更新（所有页面都从这里取色）。</summary>
+    public required Palette Palette { get; set; }
 
     /// <summary>主题 / 语言 / 模糊 / 图标等外观变化，需要重建窗口。</summary>
     public required Action AppearanceChanged { get; init; }

@@ -31,6 +31,7 @@ internal sealed class AppHost
     private SettingsWindow? _settingsWindow;
     private TrayMenuWindow? _trayMenu;
     private CancellationTokenSource? _displayDebounce;
+    private Timer? _trimTimer;
     private Mutex? _instanceMutex;
     private EventWaitHandle? _showPanelEvent;
     private EventWaitHandle? _showSettingsEvent;
@@ -357,10 +358,11 @@ internal sealed class AppHost
 
     private void ShowPanel()
     {
+        CancelWorkingSetTrim();
         _trayMenu?.HideMenu();
         if (_panel is null)
         {
-            _panel = new BrightnessPanel(_monitors, _settings, OpenSettings, RescanMonitors);
+            _panel = new BrightnessPanel(_monitors, _settings, OpenSettings, TurnOffDisplays);
             _panel.Hidden += OnPanelHidden;
         }
         _panel.ShowPanel();
@@ -372,10 +374,12 @@ internal sealed class AppHost
         _settings.SaveNow();
         _ = Task.Run(() => _monitors.ReleaseIdleHandles());
         UpdateTooltip();
+        ScheduleWorkingSetTrim();
     }
 
     private void ShowTrayMenu(int x, int y)
     {
+        CancelWorkingSetTrim();
         if (_trayMenu is null)
         {
             _trayMenu = new TrayMenuWindow(_settings);
@@ -384,6 +388,7 @@ internal sealed class AppHost
             _trayMenu.Rescan += RescanMonitors;
             _trayMenu.DisplayOff += TurnOffDisplays;
             _trayMenu.ExitRequested += ExitApplication;
+            _trayMenu.Hidden += ScheduleWorkingSetTrim;
         }
         _trayMenu.ShowAt(x, y);
     }
@@ -396,6 +401,7 @@ internal sealed class AppHost
             return;
         }
 
+        CancelWorkingSetTrim();
         var context = new SettingsContext
         {
             Store = _settings,
@@ -414,7 +420,11 @@ internal sealed class AppHost
         try
         {
             _settingsWindow = new SettingsWindow(context);
-            _settingsWindow.Closed += (_, _) => _settingsWindow = null;
+            _settingsWindow.Closed += (_, _) =>
+            {
+                _settingsWindow = null;
+                ScheduleWorkingSetTrim();
+            };
             _settingsWindow.Activate();
             NativeShell.SetForegroundWindow(WindowFx.HandleOf(_settingsWindow));
             Log.Write("设置窗口已打开");
@@ -430,6 +440,38 @@ internal sealed class AppHost
         }
     }
 
+    // ------------------------------------------------------------ 工作集
+
+    /// <summary>窗口收起后等这么久再修剪，避免用户来回开关面板时反复 page-in。</summary>
+    private static readonly TimeSpan TrimDelay = TimeSpan.FromSeconds(30);
+
+    private void ScheduleWorkingSetTrim()
+    {
+        _trimTimer?.Dispose();
+        _trimTimer = new Timer(_ => _dispatcher.TryEnqueue(TrimWorkingSetIfIdle),
+            null, TrimDelay, Timeout.InfiniteTimeSpan);
+    }
+
+    private void CancelWorkingSetTrim()
+    {
+        _trimTimer?.Dispose();
+        _trimTimer = null;
+    }
+
+    /// <summary>
+    /// WinUI 的原生资源一旦初始化就不会归还，所以打开过窗口后私有工作集会停在 40-50MB。
+    /// 所有窗口都收起时把工作集换出到 pagefile，后台常驻就只剩几 MB；
+    /// 下次打开面板多一次 page-in（SSD 上几十毫秒），换来闲置时不再占物理内存。
+    /// </summary>
+    private void TrimWorkingSetIfIdle()
+    {
+        if (_panel is { IsPanelVisible: true }) return;
+        if (_trayMenu is { IsMenuVisible: true }) return;
+        if (_settingsWindow is not null) return;
+        NativeShell.TrimWorkingSet();
+        Log.Write("已修剪工作集");
+    }
+
     private void RescanMonitors()
     {
         _ = Task.Run(() =>
@@ -437,6 +479,9 @@ internal sealed class AppHost
             _monitors.Refresh(probeExtended: true);
             SyncRuntimeSettings();
             _dispatcher.TryEnqueue(UpdateTooltip);
+            // 扫描会改变「支持/不支持」的结论，设置页开着就重建当前页，
+            // 否则用户在 DDC/CI 功能页切了开关后卡片内容不会更新。
+            _dispatcher.TryEnqueue(() => _settingsWindow?.RefreshCurrentPage());
         });
     }
 
@@ -544,6 +589,7 @@ internal sealed class AppHost
 
         PersistBrightness();
         _settings.SaveNow();
+        CancelWorkingSetTrim();
         _schedule.Dispose();
         _shell.Dispose();
         _monitors.Dispose();

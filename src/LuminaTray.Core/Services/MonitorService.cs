@@ -98,7 +98,9 @@ public sealed class MonitorService : IDisposable
                     e.Brightness, min, max, e.SupportsBrightness && option.Brightness,
                     e.Contrast, e.ContrastMin, e.ContrastMax, e.SupportsContrast && option.Contrast,
                     e.Volume, e.VolumeMin, e.VolumeMax, e.SupportsVolume && option.Volume,
-                    e.UsesWmi, e.ExtendedProbed, e.Error));
+                    e.UsesWmi, e.ExtendedProbed,
+                    e.InputSource, e.SupportsInput, e.InputSources,
+                    e.VcpCodes, e.Error));
             }
 
             return Sort(list);
@@ -152,6 +154,10 @@ public sealed class MonitorService : IDisposable
 
         lock (_ddcGate) DisposeHandlesLocked();
 
+        // 先用缓存补齐能力：对比度/音量探测是真实 I²C 往返，启动时不探测，
+        // 不补这一步会被当成「不支持」（缓存只写不读的旧漏洞）。
+        ApplyCachedCapabilities(entries);
+
         foreach (var entry in entries) ReadValuesCore(entry, probeExtended);
 
         lock (_stateGate)
@@ -188,7 +194,28 @@ public sealed class MonitorService : IDisposable
         foreach (var entry in cascade) SetFeatureCore(entry, kind, value);
     }
 
-    /// <summary>「全部显示器」滑杆：不依赖联动开关，直接对每台显示器各自钳制后写入。</summary>
+    /// <summary>切换显示器输入源（VCP 0x60）。异步执行；切换后显示器通常会短暂黑屏。</summary>
+    public void SetInputSource(string monitorId, int value)
+    {
+        Entry? entry;
+        lock (_stateGate) entry = Find(monitorId);
+        if (entry is null || !entry.SupportsInput) return;
+
+        _ = Task.Run(() =>
+        {
+            lock (_ddcGate)
+            {
+                var monitor = EnsureHandleLocked(entry);
+                if (monitor is null) return;
+                if (!monitor.SetVcp(PhysicalMonitor.VcpInputSource, (uint)value)) return;
+            }
+
+            lock (_stateGate) entry.InputSource = value;
+            MonitorsChanged?.Invoke(this, EventArgs.Empty);
+        });
+    }
+
+    /// <summary>「所有显示器」滑杆：不依赖联动开关，直接对每台显示器各自钳制后写入。</summary>
     public void SetAllBrightness(int value)
     {
         List<Entry> all;
@@ -414,10 +441,47 @@ public sealed class MonitorService : IDisposable
         return monitor.TryGetVcp(code, out current, out maximum);
     }
 
+    /// <summary>
+    /// 用能力缓存补齐本次枚举出的条目。缓存的目的是「后续启动跳过探测」，
+    /// 但旧实现只写不读，导致启动后对比度/音量一律显示「不支持」。
+    /// </summary>
+    private void ApplyCachedCapabilities(List<Entry> entries)
+    {
+        foreach (var entry in entries)
+        {
+            var caps = _capabilities.Get(entry.Id);
+
+            if (caps.SupportsContrast is { } contrast)
+            {
+                entry.SupportsContrast = contrast;
+                entry.ContrastMin = caps.ContrastMin;
+                entry.ContrastMax = caps.ContrastMax;
+                entry.ExtendedProbed = true;
+            }
+
+            if (caps.SupportsVolume is { } volume)
+            {
+                entry.SupportsVolume = volume;
+                entry.VolumeMin = caps.VolumeMin;
+                entry.VolumeMax = caps.VolumeMax;
+                entry.ExtendedProbed = true;
+            }
+        }
+    }
+
     private void ReadExtendedLocked(Entry entry, PhysicalMonitor monitor)
     {
         var caps = _capabilities.Get(entry.Id);
         var changed = false;
+
+        // 能力字符串只读一次（DDC 往返较慢）：同时解析 VCP 代码表与输入源可选值
+        if ((entry.VcpCodes is null || entry.InputSources is null) && monitor.TryGetCapabilities(out var capabilities))
+        {
+            entry.VcpCodes ??= ParseVcpCodes(capabilities);
+            entry.InputSources ??= ParseInputSources(capabilities);
+            Log.Write($"VCP 能力: {entry.FriendlyName} -> {entry.VcpCodes ?? "能力字符串里没有 vcp()"}"
+                + $" | 输入源: {entry.InputSources ?? "未报告"}");
+        }
 
         // 对比度：先试高层 API，再退到 VCP 0x12
         var contrastOk = monitor.TryGetContrast(out var cMin, out var cCurrent, out var cMax);
@@ -434,8 +498,9 @@ public sealed class MonitorService : IDisposable
             entry.ContrastMax = (int)cMax;
             entry.Contrast = (int)cCurrent;
         }
-        else
+        else if (caps.SupportsContrast != true)
         {
+            // 只有此前从未成功过才降级：DDC 偶发读失败（显示器正忙/休眠）不该把已知能力抹掉
             entry.SupportsContrast = false;
         }
 
@@ -455,9 +520,17 @@ public sealed class MonitorService : IDisposable
             entry.VolumeMax = (int)vMax;
             entry.Volume = (int)vCurrent;
         }
-        else
+        else if (caps.SupportsVolume != true)
         {
+            // 同对比度：偶发读失败不降级
             entry.SupportsVolume = false;
+        }
+
+        // 输入源：VCP 0x60。读得到就认为可切换（部分显示器读得到但不报可选值）
+        if (TryGetVcpWithRetry(monitor, PhysicalMonitor.VcpInputSource, out var iCurrent, out _))
+        {
+            entry.SupportsInput = true;
+            entry.InputSource = (int)iCurrent;
         }
 
         if (caps.SupportsVolume != entry.SupportsVolume)
@@ -470,6 +543,75 @@ public sealed class MonitorService : IDisposable
 
         entry.ExtendedProbed = true;
         if (changed) _capabilities.MarkProbed(entry.Id, caps);
+    }
+
+    /// <summary>
+    /// 从能力字符串里取出 <c>vcp(...)</c> 报告的代码。形如
+    /// <c>(prot(monitor)vcp(02 10 12 14(05 08 0B 0C) 60 62 D6)mccs_ver(2.1))</c>，
+    /// 返回 <c>"02 10 12 14 60 62 D6"</c>——带子值列表的代码（如 0x14）只保留代码本身。
+    /// </summary>
+    private static string? ParseVcpCodes(string capabilities)
+    {
+        const string key = "vcp(";
+        var index = capabilities.IndexOf(key, StringComparison.OrdinalIgnoreCase);
+        if (index < 0) return null;
+
+        var i = index + key.Length;
+        var codes = new List<string>();
+
+        while (i < capabilities.Length)
+        {
+            while (i < capabilities.Length && char.IsWhiteSpace(capabilities[i])) i++;
+            if (i >= capabilities.Length || capabilities[i] == ')') break;
+
+            var start = i;
+            while (i < capabilities.Length && Uri.IsHexDigit(capabilities[i])) i++;
+            if (i == start)
+            {
+                i++;
+                continue;
+            }
+
+            codes.Add(capabilities[start..i].ToUpperInvariant());
+
+            // 代码后面可能跟一组允许值，形如 14(05 08 0B 0C)，整段跳过
+            if (i < capabilities.Length && capabilities[i] == '(')
+            {
+                var depth = 0;
+                while (i < capabilities.Length)
+                {
+                    if (capabilities[i] == '(') depth++;
+                    else if (capabilities[i] == ')' && --depth == 0) { i++; break; }
+                    i++;
+                }
+            }
+        }
+
+        return codes.Count == 0 ? null : string.Join(" ", codes);
+    }
+
+    /// <summary>
+    /// 从能力字符串里取 0x60（输入源）报告的可选值，形如 <c>60(0F 11 12)</c>。
+    /// 能力字符串里的值写的是十六进制，这里统一转成十进制（空格分隔）方便比较。
+    /// </summary>
+    private static string? ParseInputSources(string capabilities)
+    {
+        const string key = "60(";
+        var index = capabilities.IndexOf(key, StringComparison.OrdinalIgnoreCase);
+        if (index < 0) return null;
+
+        var start = index + key.Length;
+        var end = capabilities.IndexOf(')', start);
+        if (end <= start) return null;
+
+        var values = new List<string>();
+        foreach (var token in capabilities[start..end].Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (int.TryParse(token, System.Globalization.NumberStyles.HexNumber, null, out var value))
+                values.Add(value.ToString());
+        }
+
+        return values.Count == 0 ? null : string.Join(" ", values);
     }
 
     private PhysicalMonitor? EnsureHandleLocked(Entry entry)
@@ -672,6 +814,14 @@ public sealed class MonitorService : IDisposable
         public bool SupportsVolume;
 
         public bool ExtendedProbed;
+        /// <summary>显示器报告支持的 VCP 代码（空格分隔的十六进制）。null 表示还没读到。</summary>
+        public string? VcpCodes;
+
+        public int InputSource;
+        public bool SupportsInput;
+        /// <summary>可选输入源（空格分隔的十进制值）。</summary>
+        public string? InputSources;
+
         public string? Error;
     }
 }

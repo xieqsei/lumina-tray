@@ -135,6 +135,15 @@ public sealed class Settings
     /// </summary>
     public string? Background { get; set; }
 
+    /// <summary>自定义背景值：开启后由 <see cref="BackgroundOpacity"/> 与 <see cref="BackgroundLuminosity"/> 决定观感；关闭时完全使用系统材质。</summary>
+    public bool BackgroundCustom { get; set; }
+
+    /// <summary>背景不透明度 0~100：根元素遮罩浓度，0 = 只剩材质（不叠遮罩）。仅自定义背景值开启时生效。</summary>
+    public int BackgroundOpacity { get; set; } = 30;
+
+    /// <summary>亮度不透明度 0~100（LuminosityOpacity），越大越亮。仅自定义背景值开启时生效。</summary>
+    public int BackgroundLuminosity { get; set; } = 85;
+
     /// <summary>读取背景材质（旧设置迁移后仍可能为空，此时用云母）。</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public string BackgroundMode => Background == "acrylic" ? "acrylic" : "mica";

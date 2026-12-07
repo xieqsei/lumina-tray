@@ -1,5 +1,9 @@
 # Stop the running app, rebuild, optionally relaunch with a settings page.
 # Usage: powershell -ExecutionPolicy Bypass -File tools/dev-run.ps1 [-Page time] [-Release]
+#
+# NOTE: keep this file ASCII-only. Windows PowerShell 5.1 reads a UTF-8 file
+# without BOM as ANSI (GBK), and multi-byte CJK characters can decode into
+# stray braces that break parsing.
 param(
     [string]$Page,
     [switch]$Release,
@@ -31,5 +35,10 @@ $exe = Join-Path $root "src/LuminaTray.App/bin/$config/net8.0-windows10.0.19041.
 $launch = @()
 if ($Page) { $launch += "--settings"; $launch += "--page=$Page" }
 
-Start-Process $exe -ArgumentList $launch
+# Start-Process rejects an empty ArgumentList, so omit it when there are no args.
+if ($launch.Count -gt 0) {
+    Start-Process $exe -ArgumentList $launch
+} else {
+    Start-Process $exe
+}
 Write-Host "launched $exe $($launch -join ' ')"

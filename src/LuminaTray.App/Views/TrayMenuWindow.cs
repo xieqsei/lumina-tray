@@ -15,6 +15,8 @@ namespace LuminaTray.App.Views;
 internal sealed class TrayMenuWindow : Window
 {
     private const double MenuWidth = 208;
+    /// <summary>描边圆角半径，必须与系统给窗口裁的圆角一致（约 8 DIP），否则四角会露缝。</summary>
+    private const double CornerRadius = 8;
     private readonly Border _root;
     private readonly StackPanel _items;
     private bool _isVisible;
@@ -41,20 +43,22 @@ internal sealed class TrayMenuWindow : Window
         });
         stack.Children.Add(CreateItem(palette, UiKit.GlyphExit, Strings.T("exit"), () => ExitRequested?.Invoke()));
 
+        // 圆角半径与系统裁剪一致（见 CornerRadius），描边才能沿弧线贴合而不露缝。
         _root = new Border
         {
             Child = stack,
             Background = UiKit.Brush(palette.PanelBackground),
             BorderBrush = UiKit.Brush(palette.PanelStroke),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
+            CornerRadius = new CornerRadius(CornerRadius),
             Padding = new Thickness(5),
         };
         WindowFx.ApplyTheme(_root, settings.Current.Theme);
         Content = _root;
 
-        if (WindowFx.HasBackdrop(settings.Current.BackgroundMode)) SystemBackdrop = new DesktopAcrylicBackdrop();
-        WindowFx.MakePopup(this);
+        // 弹窗材质走自建控制器：内置 DesktopAcrylicBackdrop 按应用级主题取色，深色下会露白边
+        if (WindowFx.HasBackdrop(settings.Current.BackgroundMode)) BackdropMaterial.ApplyChrome(this);
+        WindowFx.MakePopup(this, palette.IsDark);
 
         Activated += (_, e) =>
         {
@@ -67,6 +71,7 @@ internal sealed class TrayMenuWindow : Window
     public event Action? DisplayOff;
     public event Action? Rescan;
     public event Action? ExitRequested;
+    public event Action? Hidden;
 
     public long LastHiddenAt { get; private set; }
 
@@ -114,11 +119,16 @@ internal sealed class TrayMenuWindow : Window
 
     public void ShowAt(int cursorX, int cursorY)
     {
+        // extra：Border 内边距 10 + 上下边框 2
         var size = WindowFx.FitToInnerContent(this, _items, MenuWidth, extraDip: 12);
-        WindowFx.PlaceAtCursor(this, cursorX, cursorY, size);
+        var target = WindowFx.CursorPosition(cursorX, cursorY, size);
         AppWindow.Show();
         Activate();
+        // 显示之后再摘一次 DWM 边框（最外 1px 的系统边框色）
+        WindowFx.RemoveWindowBorder(this);
         NativeShell.SetForegroundWindow(WindowFx.HandleOf(this));
+        // 整块菜单从任务栏方向滑到光标处
+        WindowFx.PlayWindowEntrance(this, target, WindowFx.GetTaskbarEdge(), distanceDip: 28, durationMs: 180);
         _isVisible = true;
     }
 
@@ -128,5 +138,6 @@ internal sealed class TrayMenuWindow : Window
         _isVisible = false;
         LastHiddenAt = Environment.TickCount64;
         AppWindow.Hide();
+        Hidden?.Invoke();
     }
 }

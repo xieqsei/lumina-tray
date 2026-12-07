@@ -44,6 +44,13 @@ internal static class NativeShell
 
     internal const int DwmwaWindowCornerPreference = 33;
     internal const int DwmwcpRound = 2;
+    internal const int DwmwaUseImmersiveDarkMode = 20;
+
+    /// <summary>DWMWA_BORDER_COLOR：窗口边框颜色。</summary>
+    internal const int DwmwaBorderColor = 34;
+
+    /// <summary>DWMWA_COLOR_NONE：不要边框（无边框窗口在 Win11 上仍会画 1px 亮边）。</summary>
+    internal const int DwmColorNone = unchecked((int)0xFFFFFFFE);
 
     internal const uint ModAlt = 0x0001;
     internal const uint ModControl = 0x0002;
@@ -181,12 +188,72 @@ internal static class NativeShell
     internal const int GwlExStyle = -20;
     internal const int WsExTopmost = 0x00000008;
 
+    // ---- 窗口样式（去掉非客户区边框用）----
+    internal const int GwlStyle = -16;
+    internal const int WsCaption = 0x00C00000;
+    internal const int WsThickFrame = 0x00040000;
+    internal const int WsBorder = 0x00800000;
+    internal const int WsDlgFrame = 0x00400000;
+    /// <summary>WS_POPUP = 0x80000000；作为 int 是负数，用 long 常量参与位运算。</summary>
+    internal const long WsPopupLong = unchecked((long)0x80000000);
+
+    internal const uint SwpNoSize = 0x0001;
+    internal const uint SwpNoMove = 0x0002;
+    internal const uint SwpNoZOrder = 0x0004;
+    internal const uint SwpFrameChanged = 0x0020;
+
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
     internal static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int index);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
+    internal static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int index, IntPtr value);
 
     [DllImport("user32.dll", SetLastError = true)]
     internal static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
 
+    // ---- 窗口过程子类化（让客户区占满窗口矩形用）----
+    internal const int GwlWndProc = -4;
+    /// <summary>WM_NCCALCSIZE：计算非客户区大小。</summary>
+    internal const uint WmNcCalcSize = 0x0083;
+
+    [DllImport("user32.dll", EntryPoint = "CallWindowProcW")]
+    internal static extern IntPtr CallWindowProc(IntPtr previous, IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
     [DllImport("dwmapi.dll")]
     internal static extern int DwmSetWindowAttribute(IntPtr hWnd, int attribute, ref int value, int size);
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct MARGINS
+    {
+        public int Left;
+        public int Right;
+        public int Top;
+        public int Bottom;
+    }
+
+    /// <summary>把整个窗口扩展成 DWM 玻璃区（传 -1 边距），让窗口背景不再自己绘制。</summary>
+    [DllImport("dwmapi.dll")]
+    internal static extern int DwmExtendFrameIntoClientArea(IntPtr hWnd, ref MARGINS margins);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("psapi.dll", SetLastError = true)]
+    private static extern bool EmptyWorkingSet(IntPtr process);
+
+    /// <summary>
+    /// 把本进程的工作集换出到 pagefile，让后台常驻时不再占着物理内存。
+    /// 只影响常驻页，下次访问会按需读回；失败也没关系，最多是没省到。
+    /// </summary>
+    internal static void TrimWorkingSet()
+    {
+        try
+        {
+            EmptyWorkingSet(GetCurrentProcess());
+        }
+        catch
+        {
+            // psapi 调用失败不值得记录，功能上没有任何影响
+        }
+    }
 }
