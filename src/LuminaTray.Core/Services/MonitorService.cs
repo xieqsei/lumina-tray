@@ -45,6 +45,9 @@ public sealed class MonitorService : IDisposable
     /// <summary>是否允许内置屏通过 WMI 回退。</summary>
     public bool EnableWmi { get; set; } = true;
 
+    /// <summary>DDC/CI 与 WMI 都不可用时，是否用 gamma ramp 做软件调光兜底。</summary>
+    public bool EnableGamma { get; set; } = true;
+
     /// <summary>是否探测对比度/音量等扩展功能。</summary>
     public bool EnableExtended { get; set; } = true;
 
@@ -98,7 +101,7 @@ public sealed class MonitorService : IDisposable
                     e.Brightness, min, max, e.SupportsBrightness && option.Brightness,
                     e.Contrast, e.ContrastMin, e.ContrastMax, e.SupportsContrast && option.Contrast,
                     e.Volume, e.VolumeMin, e.VolumeMax, e.SupportsVolume && option.Volume,
-                    e.UsesWmi, e.ExtendedProbed,
+                    e.UsesWmi, e.UsesGamma, e.ExtendedProbed,
                     e.InputSource, e.SupportsInput, e.InputSources,
                     e.VcpCodes, e.Error));
             }
@@ -150,9 +153,18 @@ public sealed class MonitorService : IDisposable
     public void Refresh(bool probeExtended = false)
     {
         var started = Environment.TickCount64;
+
+        // 先把当前状态留档：这次枚举可能已经看不到刚断电的显示器，
+        // 但它的「支持亮度 + 上次值」必须留着，等它回来时才知道该怎么处理。
+        SaveKnownState();
+
         var entries = Enumerate();
 
         lock (_ddcGate) DisposeHandlesLocked();
+
+        // 重新枚举会新建 Entry。把留档的状态带过来：
+        // 显示器断电重上电、DP 重新协商期间 DDC 会短暂读不到，不能因此判成「不支持」。
+        CarryOverState(entries);
 
         // 先用缓存补齐能力：对比度/音量探测是真实 I²C 往返，启动时不探测，
         // 不补这一步会被当成「不支持」（缓存只写不读的旧漏洞）。
@@ -172,11 +184,10 @@ public sealed class MonitorService : IDisposable
     }
 
     /// <summary>只重新读取当前值，不重新枚举（面板每次打开时调用）。</summary>
-    public void RefreshValues(bool includeExtended)
-    {
+    public void RefreshValues(bool includeExtended)    {
         List<Entry> snapshot;
         lock (_stateGate) snapshot = new List<Entry>(_entries);
-        foreach (var entry in snapshot) ReadValuesCore(entry, includeExtended);
+        foreach (var entry in snapshot) ReadValuesCore(entry, includeExtended, probeGamma: false);
         MonitorsChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -306,6 +317,7 @@ public sealed class MonitorService : IDisposable
     /// <summary>面板隐藏后调用：把 DDC 句柄还给系统，后台待机时不再占用。</summary>
     public void ReleaseIdleHandles()
     {
+        _capabilities.Save(); // 拖滑杆期间只标脏，面板收起时统一落盘
         if (_writer.HasPending) return; // 还有未落盘的写入，等写完再释放
         lock (_ddcGate) DisposeHandlesLocked();
         Log.Write("已释放 DDC 句柄（空闲状态）");
@@ -324,6 +336,12 @@ public sealed class MonitorService : IDisposable
 
         lock (_ddcGate)
         {
+            if (entry.UsesGamma)
+            {
+                ApplyGamma(entry, request.Value);
+                return;
+            }
+
             if (entry.UsesWmi)
             {
                 if (!WmiBrightness.TryWrite(request.Value))
@@ -349,15 +367,69 @@ public sealed class MonitorService : IDisposable
                 _ => monitor.SetVcp(PhysicalMonitor.VcpVolume, (uint)request.Value),
             };
 
+            // 从未写成功过的显示器失败可能只是显示器正忙，重试一次再判死
+            if (!ok && request.Kind == FeatureKind.Brightness && !entry.WriteWorked)
+            {
+                Thread.Sleep(40);
+                ok = monitor.SetBrightness((uint)request.Value);
+            }
+
             if (!ok)
             {
+                // 既读不通也写不进：确认硬件通道不可用，改用软件调光并立即应用这次的值
+                if (request.Kind == FeatureKind.Brightness && !entry.WriteWorked && EnableGamma)
+                {
+                    Log.Write($"{entry.FriendlyName}: DDC 读写均失败，切换到软件调光");
+                    entry.SupportsBrightness = false;
+                    EnableGammaFor(entry);
+                    ApplyGamma(entry, request.Value);
+                    MonitorsChanged?.Invoke(this, EventArgs.Empty);
+                    return;
+                }
                 RaiseWriteFailed(entry.Id, $"{request.Kind} 写入被显示器拒绝");
             }
-            else if (entry.Error is not null)
+            else
             {
-                entry.Error = null;
+                if (entry.Error is not null) entry.Error = null;
+
+                if (request.Kind == FeatureKind.Brightness)
+                {
+                    entry.EverWorked = true;
+                    entry.WriteWorked = true;
+                    var caps = _capabilities.Get(entry.Id);
+                    caps.Brightness = request.Value;
+                    if (entry.WriteOnly && caps.WriteOnly != true)
+                    {
+                        // 写通了就记住这台屏只能写不能读，重启后不必再猜
+                        caps.WriteOnly = true;
+                        _capabilities.MarkProbed(entry.Id, caps);
+                    }
+                    else
+                    {
+                        _capabilities.MarkDirty();
+                    }
+                }
             }
         }
+    }
+
+    /// <summary>软件调光写入（gamma ramp），并把值持久化以便重启后恢复。</summary>
+    private void ApplyGamma(Entry entry, int value)
+    {
+        if (!GammaBrightness.TrySet(entry.DeviceName, value))
+        {
+            entry.Error = "软件调光写入失败";
+            RaiseWriteFailed(entry.Id, entry.Error);
+            return;
+        }
+
+        entry.Error = null;
+        var caps = _capabilities.Get(entry.Id);
+        caps.UsesGamma = true;
+        caps.GammaPercent = value;
+        caps.Brightness = value;
+        // 拖动滑杆会高频写入，这里只标脏，由面板收起/刷新时统一落盘
+        _capabilities.MarkDirty();
     }
 
     private void RaiseWriteFailed(string id, string message)
@@ -366,9 +438,19 @@ public sealed class MonitorService : IDisposable
         WriteFailed?.Invoke(this, $"{id}: {message}");
     }
 
-    private void ReadValuesCore(Entry entry, bool includeExtended)
+    private void ReadValuesCore(Entry entry, bool includeExtended, bool probeGamma = true)
     {
         if (Suspended && !IncludeSuspendedRead) return;
+
+        var caps = _capabilities.Get(entry.Id);
+
+        // 已确认只能软件调光的显示器：日常刷新不再反复探测硬件。
+        // 完整重枚举（probeGamma=true）仍给一次机会，用户可能换了线或去掉了扩展坞。
+        if (!probeGamma && caps.UsesGamma == true && EnableGamma)
+        {
+            ApplyExistingGamma(entry, caps);
+            return;
+        }
 
         lock (_ddcGate)
         {
@@ -377,53 +459,154 @@ public sealed class MonitorService : IDisposable
 
             if (monitor is not null)
             {
-                if (TryReadBrightnessWithRetry(monitor, out var min, out var current, out var max))
+                uint min = 0, current = 0, max = 0;
+                var ok = TryReadBrightnessWithRetry(monitor, out min, out current, out max);
+
+                if (!ok)
+                {
+                    // 显示器断电再上电、DP 链路重新协商后，缓存里的 DDC 句柄会失效，
+                    // 表现为「永远读不到」；销毁句柄重建一次再试，否则只能等重新枚举。
+                    DisposeHandleLocked(entry);
+                    monitor = EnsureHandleLocked(entry);
+                    entry.HasDdc = monitor is not null;
+                    if (monitor is not null)
+                    {
+                        ok = TryReadBrightnessWithRetry(monitor, out min, out current, out max);
+                    }
+                }
+
+                if (ok)
                 {
                     entry.SupportsBrightness = true;
                     entry.EverWorked = true;
+                    entry.WriteOnly = false;
+                    entry.UsesGamma = false;
                     entry.BrightnessMin = (int)min;
                     entry.BrightnessMax = (int)max;
                     entry.Brightness = (int)current;
                     entry.Error = null;
+
+                    if (caps.UsesGamma == true || caps.WriteOnly == true)
+                    {
+                        caps.UsesGamma = false;
+                        caps.WriteOnly = false;
+                        _capabilities.MarkProbed(entry.Id, caps);
+                        Log.Write($"{entry.FriendlyName}: DDC 亮度已恢复可读");
+                    }
                 }
-                else if (entry.EverWorked)
+                else if (caps.UsesGamma == true && EnableGamma)
+                {
+                    // 上次已确认这台显示器只能软件调光：本次探测失败就回到 gamma，
+                    // 不再当成 write-only（否则滑杆会先走一次注定失败的 DDC 写入）
+                    entry.SupportsBrightness = false;
+                    entry.Error = null;
+                }
+                else if (entry.EverWorked && !entry.WriteOnly)
                 {
                     // DDC 偶发读失败（显示器正在处理上一条写入等）不要降级能力，保留上次值
                     entry.Error = "读取暂时失败，显示上次的值";
                 }
                 else
                 {
-                    entry.SupportsBrightness = false;
-                    entry.Error ??= "DDC 亮度不可用";
+                    // 读不到不等于写不进：部分显示器只实现了 SetVCPFeature，
+                    // GetVCPFeature 一直超时。这里不做真实写探测（会改变用户亮度），
+                    // 先把滑杆放行，等用户第一次调整时用写入结果确认。
+                    entry.SupportsBrightness = true;
+                    entry.WriteOnly = true;
+                    entry.Error = "亮度读取无响应，调整时以写入结果确认";
+                    if (caps.Brightness > 0) entry.Brightness = caps.Brightness;
+                    Log.Write($"{entry.FriendlyName}: DDC 亮度读取失败 err={Marshal.GetLastWin32Error()}，进入写入探测模式");
                 }
 
-                if (includeExtended && EnableExtended) ReadExtendedLocked(entry, monitor);
+                if (includeExtended && EnableExtended && monitor is not null)
+                {
+                    ReadExtendedLocked(entry, monitor);
+                }
             }
             else
             {
+                // 句柄拿不到（扩展坞/转接器吞掉 DDC，或用户禁用了该屏的 DDC）：
+                // 先保留上次的值，同时允许末尾的软件调光接管
                 entry.SupportsBrightness = false;
-                entry.Error ??= "没有可用的物理显示器句柄";
+                entry.Error = entry.EverWorked ? "读取暂时失败，显示上次的值" : "没有可用的物理显示器句柄";
             }
         }
 
         // 内置屏优先走 WMI：内置屏通常不透传 DDC/CI
-        var preferWmi = entry.IsInternal || (!entry.SupportsBrightness && !entry.EverWorked);
+        var preferWmi = entry.IsInternal || !entry.SupportsBrightness;
         if (preferWmi && EnableWmi && WmiBrightness.IsAvailable)
         {
             if (WmiBrightness.TryRead(out var percent))
             {
                 entry.UsesWmi = true;
+                entry.UsesGamma = false;
+                entry.WriteOnly = false;
                 entry.SupportsBrightness = true;
                 entry.BrightnessMin = 0;
                 entry.BrightnessMax = 100;
                 entry.Brightness = percent;
                 entry.Error = null;
+                return;
             }
         }
         else
         {
             entry.UsesWmi = false;
         }
+
+        // 两条硬件通道都不通，退回 gamma 软件调光兜底。
+        // 用户主动禁用 DDC/CI 时不接管：那是排查用的开关，不该被悄悄换成软件调光。
+        var ddcAllowed = EnableDdc && !OptionsFor(entry.Id).DdcDisabled;
+        if (!entry.SupportsBrightness && EnableGamma && ddcAllowed)
+        {
+            EnableGammaFor(entry, caps);
+        }
+    }
+
+    /// <summary>把一台显示器切到 gamma 软件调光，并恢复上次的亮度。</summary>
+    private void EnableGammaFor(Entry entry, MonitorCapabilities? caps = null)
+    {
+        caps ??= _capabilities.Get(entry.Id);
+        var percent = caps.GammaPercent > 0 ? caps.GammaPercent : 100;
+
+        entry.UsesGamma = true;
+        entry.UsesWmi = false;
+        entry.WriteOnly = false;
+        entry.SupportsBrightness = true;
+        entry.BrightnessMin = 0;
+        entry.BrightnessMax = 100;
+        entry.Brightness = percent;
+        // 提示信息由 UI 的「软件调光」标签承担，这里不写 Error，
+        // 否则会被启动补读逻辑当成「读取失败」反复重试。
+        entry.Error = null;
+
+        if (!GammaBrightness.TrySet(entry.DeviceName, percent))
+        {
+            entry.Error = "软件调光写入失败";
+            Log.Write($"{entry.FriendlyName}: Gamma 调光写入失败");
+            return;
+        }
+
+        if (caps.UsesGamma != true)
+        {
+            caps.UsesGamma = true;
+            caps.GammaPercent = percent;
+            _capabilities.MarkProbed(entry.Id, caps);
+        }
+        Log.Write($"{entry.FriendlyName}: 启用软件调光（gamma），当前 {percent}%");
+    }
+
+    /// <summary>面板刷新时复用已确认的软件调光状态，不触碰硬件。</summary>
+    private static void ApplyExistingGamma(Entry entry, MonitorCapabilities caps)
+    {
+        entry.UsesGamma = true;
+        entry.UsesWmi = false;
+        entry.SupportsBrightness = true;
+        entry.BrightnessMin = 0;
+        entry.BrightnessMax = 100;
+        entry.Brightness = caps.GammaPercent > 0 ? caps.GammaPercent : 100;
+        entry.Error = null;
+        GammaBrightness.TrySet(entry.DeviceName, entry.Brightness);
     }
 
     /// <summary>DDC 读取偶发失败很常见（写入进行中、显示器休眠），重试一次再判定失败。</summary>
@@ -442,6 +625,67 @@ public sealed class MonitorService : IDisposable
     }
 
     /// <summary>
+    /// 把上一轮枚举行的「曾经读成功过」和值带到新行上。
+    /// 显示器断电再上电时会被 Windows 重新识别，这期间 DDC 有几十秒读不到；
+    /// 如果不继承，新行的 EverWorked 是 false，一次失败就会被判成「不支持」，
+    /// 之后每次刷新都从零开始，看起来就是「很久都识别不到」。
+    /// </summary>
+    /// <summary>
+    /// 跨枚举保留的上次成功状态。显示器断电会从系统里消失，中间那次枚举只剩另一台；
+    /// 如果只从上一次的 _entries 继承，等它重新出现时等于「从没见过」，
+    /// 一次 I2C 超时就被判成不支持，这正是「重新打开显示器后很久识别不到」的原因。
+    /// </summary>
+    private readonly Dictionary<string, KnownState> _known = new(StringComparer.OrdinalIgnoreCase);
+
+    private readonly record struct KnownState(
+        bool SupportsBrightness, int Brightness, int Min, int Max, bool UsesWmi, bool WriteOnly, bool WriteWorked);
+
+    /// <summary>把当前成功的状态留档（含即将消失的显示器）。</summary>
+    private void SaveKnownState()
+    {
+        lock (_stateGate)
+        {
+            foreach (var entry in _entries)
+            {
+                if (!entry.EverWorked) continue;
+                var state = new KnownState(entry.SupportsBrightness, entry.Brightness,
+                    entry.BrightnessMin, entry.BrightnessMax, entry.UsesWmi, entry.WriteOnly, entry.WriteWorked);
+                _known[entry.DeviceName] = state;
+                _known[entry.Id] = state;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 把留档的状态带到新枚举的行上。显示器刚上电时 DDC 要几十秒才响应，
+    /// 这期间保留上次的亮度和「支持」结论，只把错误写进 Error，不当成不支持。
+    /// </summary>
+    private void CarryOverState(List<Entry> entries)
+    {
+        foreach (var entry in entries)
+        {
+            KnownState known;
+            lock (_stateGate)
+            {
+                if (!_known.TryGetValue(entry.DeviceName, out known) &&
+                    !_known.TryGetValue(entry.Id, out known))
+                {
+                    continue;
+                }
+            }
+
+            entry.EverWorked = true;
+            entry.SupportsBrightness = known.SupportsBrightness;
+            entry.Brightness = known.Brightness;
+            entry.BrightnessMin = known.Min;
+            entry.BrightnessMax = known.Max;
+            entry.UsesWmi = known.UsesWmi;
+            entry.WriteOnly = known.WriteOnly;
+            entry.WriteWorked = known.WriteWorked;
+        }
+    }
+
+    /// <summary>
     /// 用能力缓存补齐本次枚举出的条目。缓存的目的是「后续启动跳过探测」，
     /// 但旧实现只写不读，导致启动后对比度/音量一律显示「不支持」。
     /// </summary>
@@ -450,6 +694,10 @@ public sealed class MonitorService : IDisposable
         foreach (var entry in entries)
         {
             var caps = _capabilities.Get(entry.Id);
+
+            // 上次已确认「只能写不能读」的显示器，重启后直接按 write-only 处理，
+            // 否则第一次写入偶发失败会被误判成硬件不支持。
+            if (caps.WriteOnly == true) entry.WriteOnly = true;
 
             if (caps.SupportsContrast is { } contrast)
             {
@@ -649,6 +897,12 @@ public sealed class MonitorService : IDisposable
         _handles.Clear();
     }
 
+    private void DisposeHandleLocked(Entry entry)
+    {
+        if (!_handles.Remove(entry.Id, out var monitor)) return;
+        try { monitor.Dispose(); } catch { /* 设备可能已被移除 */ }
+    }
+
     // ---------------------------------------------------------------- 枚举
 
     private static List<Entry> Enumerate()
@@ -780,6 +1034,12 @@ public sealed class MonitorService : IDisposable
     public void Dispose()
     {
         _writer.Dispose();
+
+        // 退出前把软件调光还原成原始输出，否则卸载程序后屏幕会一直偏暗
+        List<Entry> gamma;
+        lock (_stateGate) gamma = _entries.Where(e => e.UsesGamma).ToList();
+        foreach (var entry in gamma) GammaBrightness.TrySet(entry.DeviceName, 100);
+
         lock (_ddcGate) DisposeHandlesLocked();
         _capabilities.Save();
     }
@@ -797,6 +1057,12 @@ public sealed class MonitorService : IDisposable
         public bool HasDdc;
         public bool UsesWmi;
         public bool EverWorked;
+        /// <summary>只能写不能读（只在写探测中确认过），读失败不代表不支持。</summary>
+        public bool WriteOnly;
+        /// <summary>至少成功写入过一次亮度；没写成功过时才允许判定硬件通道不可用。</summary>
+        public bool WriteWorked;
+        /// <summary>亮度由 gamma 软件调光接管。</summary>
+        public bool UsesGamma;
 
         public int Brightness;
         public int BrightnessMin;

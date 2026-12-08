@@ -306,6 +306,7 @@ internal static class MonitorsPage
     private static string Communication(MonitorSnapshot monitor)
     {
         if (!monitor.SupportsBrightness) return Strings.T("not_supported");
+        if (monitor.UsesGamma) return Strings.T("software_dimming");
         return monitor.UsesWmi ? "WMI" : "DDC/CI";
     }
 

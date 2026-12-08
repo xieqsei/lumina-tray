@@ -14,6 +14,18 @@ public sealed class MonitorCapabilities
     public int VolumeMin { get; set; }
     public int VolumeMax { get; set; } = 100;
     public bool UsesWmi { get; set; }
+
+    /// <summary>该显示器确认过只能走软件调光（gamma）。null 表示还没判定过。</summary>
+    public bool? UsesGamma { get; set; }
+
+    /// <summary>该显示器确认过「只能写不能读」，读失败不代表不支持。</summary>
+    public bool? WriteOnly { get; set; }
+
+    /// <summary>软件调光的上次亮度（0-100），重启后据此恢复。</summary>
+    public int GammaPercent { get; set; } = 100;
+
+    /// <summary>上次成功写入的亮度，供只写不读（write-only）的显示器恢复显示值。</summary>
+    public int Brightness { get; set; } = 100;
 }
 
 /// <summary>
@@ -55,6 +67,12 @@ public sealed class CapabilityStore
             _dirty = true;
         }
         Save();
+    }
+
+    /// <summary>标记为待保存：高频写入时只置脏，等下一次 Save() 落盘，避免拖滑杆时反复写文件。</summary>
+    public void MarkDirty()
+    {
+        lock (_gate) _dirty = true;
     }
 
     private void Load()

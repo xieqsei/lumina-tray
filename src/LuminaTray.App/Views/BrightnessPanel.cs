@@ -432,12 +432,31 @@ internal sealed class BrightnessPanel : Window
         RevealWhenStable();
 
         // 值在后台线程重新读取，读完后通过 MonitorsChanged 回填到滑块
-        _ = Task.Run(() =>
+        _ = Task.Run(async () =>
         {
             try
             {
-                if (_settings.Current.CheckCurrentValues)
-                    _monitors.RefreshValues(includeExtended: _settings.Current.EnableExtendedFeatures);
+                if (!_settings.Current.CheckCurrentValues) return;
+                var extended = _settings.Current.EnableExtendedFeatures;
+
+                // 有显示器从来没读成功过（启动时它可能还在休眠、DP 链路没协商好），
+                // 只重读值救不回来：HMONITOR 与 DDC 句柄都可能已经失效，必须重新枚举。
+                if (_settings.Current.EnableDdc && _monitors.GetSnapshots().Any(s => !s.SupportsBrightness))
+                {
+                    _monitors.Refresh(probeExtended: extended);
+                }
+                else
+                {
+                    _monitors.RefreshValues(includeExtended: extended);
+                }
+
+                // 显示器刚上电/唤醒时 DDC 要好几秒才响应，再补两次读取
+                foreach (var delay in new[] { 1500, 5000 })
+                {
+                    if (!_monitors.GetSnapshots().Any(s => s.Error is not null)) break;
+                    await Task.Delay(delay).ConfigureAwait(false);
+                    _monitors.RefreshValues(includeExtended: false);
+                }
             }
             catch (Exception ex) { Log.Write($"面板刷新失败: {ex}"); }
         });

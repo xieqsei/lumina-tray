@@ -32,6 +32,8 @@ public sealed record MonitorSnapshot(
     int VolumeMax,
     bool SupportsVolume,
     bool UsesWmi,
+    /// <summary>亮度由软件调光（gamma ramp）接管：显示器不支持 DDC/CI，也没有 WMI 通道。</summary>
+    bool UsesGamma,
     bool ExtendedProbed,
     /// <summary>当前输入源（VCP 0x60 的值）。</summary>
     int InputSource,

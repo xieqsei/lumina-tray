@@ -41,6 +41,7 @@ internal static class Strings
         ["identify_note"] = ("编号顺序与 Windows 显示设置一致", "Numbers match Windows display settings"),
         ["saved"] = ("已保存", "Saved"),
         ["wmi_panel"] = ("内置屏（WMI）", "Internal panel (WMI)"),
+        ["software_dimming"] = ("软件调光", "Software dimming"),
         ["license"] = ("MIT 许可证", "MIT License"),
         ["credits"] = ("界面与功能参考 Twinkle Tray（Xander Frangos，MIT）", "Inspired by Twinkle Tray (Xander Frangos, MIT)"),
         ["source_note"] = ("Lumina Tray 是 Twinkle Tray 的 WinUI 3 复刻分支，专注低占用。", "A WinUI 3 reimplementation of Twinkle Tray, focused on low overhead."),

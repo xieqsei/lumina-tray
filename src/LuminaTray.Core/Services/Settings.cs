@@ -159,6 +159,8 @@ public sealed class Settings
     public bool EnableDdc { get; set; } = true;
     /// <summary>允许内置屏通过 WMI 亮度回退。</summary>
     public bool EnableWmi { get; set; } = true;
+    /// <summary>DDC/CI 与 WMI 都不可用时，用显卡 gamma 做软件调光兜底。</summary>
+    public bool EnableGamma { get; set; } = true;
     /// <summary>探测对比度/音量等扩展功能。</summary>
     public bool EnableExtendedFeatures { get; set; } = true;
     /// <summary>显示拓扑变化后自动重新应用已知亮度。</summary>

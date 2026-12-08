@@ -31,6 +31,7 @@ internal sealed class AppHost
     private SettingsWindow? _settingsWindow;
     private TrayMenuWindow? _trayMenu;
     private CancellationTokenSource? _displayDebounce;
+    private CancellationTokenSource? _ddcRetry;
     private Timer? _trimTimer;
     private Mutex? _instanceMutex;
     private EventWaitHandle? _showPanelEvent;
@@ -106,6 +107,7 @@ internal sealed class AppHost
         _monitors.Options = current.Monitors;
         _monitors.EnableDdc = current.EnableDdc;
         _monitors.EnableWmi = current.EnableWmi;
+        _monitors.EnableGamma = current.EnableGamma;
         _monitors.EnableExtended = current.EnableExtendedFeatures;
         _monitors.HideInactiveInternal = current.HideInactiveInternal;
         _monitors.SyncBrightness = current.SyncBrightness && !current.BreakLinkedLevels;
@@ -133,6 +135,22 @@ internal sealed class AppHost
         _schedule.ApplyAtStartup();
 
         _dispatcher.TryEnqueue(UpdateTooltip);
+
+        // 开机时显示器往往还没初始化完，DDC 要过一会儿才响应。首次枚举失败的话
+        // 托盘会一直少算一台，所以隔两秒对有问题的显示器再枚举一次。
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (!_settings.Current.EnableDdc) return;
+                await Task.Delay(2000).ConfigureAwait(false);
+                if (!_monitors.GetSnapshots().Any(s => !s.SupportsBrightness)) return;
+                Log.Write("启动后有显示器未识别到亮度，重新枚举");
+                _monitors.Refresh(probeExtended: false);
+                _dispatcher.TryEnqueue(UpdateTooltip);
+            }
+            catch (Exception ex) { Log.Write($"启动重试枚举失败: {ex}"); }
+        });
     }
 
     private void RestoreBrightness()
@@ -187,10 +205,43 @@ internal sealed class AppHost
                 SyncRuntimeSettings();
                 if (_settings.Current.AutoApplyOnDisplayChange) RestoreBrightness();
                 _dispatcher.TryEnqueue(UpdateTooltip);
+                RetryFailedMonitors();
             }
             finally
             {
                 Volatile.Write(ref _refreshGate, 0);
+            }
+        });
+    }
+
+    /// <summary>
+    /// 显示器刚上电时 DDC 要几十秒才响应（dxva2 返回 I2C 错误）。枚举后如果还有
+    /// 显示器暂时读不到，就在后台隔一段时间补读几次，不用等用户下次打开面板。
+    /// </summary>
+    private void RetryFailedMonitors()
+    {
+        _ddcRetry?.Cancel();
+        _ddcRetry?.Dispose();
+        var cts = new CancellationTokenSource();
+        _ddcRetry = cts;
+        var token = cts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            foreach (var delay in new[] { 20_000, 45_000, 90_000 })
+            {
+                try
+                {
+                    if (!_monitors.GetSnapshots().Any(s => s.Error is not null)) return;
+                    await Task.Delay(delay, token).ConfigureAwait(false);
+                    if (token.IsCancellationRequested) return;
+                    if (!_monitors.GetSnapshots().Any(s => s.Error is not null)) return;
+                    Log.Write("补读暂时失败的显示器");
+                    _monitors.RefreshValues(includeExtended: false);
+                    _dispatcher.TryEnqueue(UpdateTooltip);
+                }
+                catch (OperationCanceledException) { return; }
+                catch (Exception ex) { Log.Write($"补读显示器失败: {ex.Message}"); return; }
             }
         });
     }

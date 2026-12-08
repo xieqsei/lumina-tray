@@ -49,6 +49,7 @@ internal sealed class MonitorRowView : StackPanel
         var titleStack = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         titleStack.Children.Add(UiKit.Text(snapshot.FriendlyName, 13, palette.TextPrimary, semiBold: true));
         if (snapshot.UsesWmi) titleStack.Children.Add(StatusTag(Strings.T("wmi_panel"), palette));
+        if (snapshot.UsesGamma) titleStack.Children.Add(StatusTag(Strings.T("software_dimming"), palette));
         Grid.SetColumn(titleStack, 1);
         header.Children.Add(titleStack);
 
